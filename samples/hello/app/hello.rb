@@ -60,7 +60,7 @@ class Hello
     lines.each_with_index do |line, i|
       draw.text line,
                 x: content[:x],
-                y: content[:y] + content[:h] - ((i + 1) * 28) + 20,
+                y: content[:y] + content[:h] - ((i + 1) * 28) + 6,
                 color: :text
     end
 

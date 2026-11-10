@@ -661,6 +661,40 @@ class DrawSuite
     assert_equal 3, r[:w]
   end
 
+  test 'triangle pushes a solid sprite with three vertices' do
+    reset
+    Console.draw.triangle [0, 0], [40, 0], [0, 40], :accent
+    prim = outputs.sprites.last
+    assert_equal 0, prim[:x]
+    assert_equal 40, prim[:x2]
+    assert_equal 40, prim[:y3]
+    assert_equal 96, prim[:r]
+  end
+
+  test 'vgradient draws a stack of bands from the bottom colour up' do
+    reset
+    Console.draw.vgradient({ x: 0, y: 0, w: 100, h: 40 }, :panel, :panel_d, 4)
+    assert_equal 4, outputs.sprites.size
+    assert_equal 0, outputs.sprites.first[:y], 'the first band is the bottom one'
+    assert_equal 40, outputs.sprites.first[:r], 'panel is 40,42,56'
+  end
+
+  test 'hgradient draws a stack of bands from the left colour across' do
+    reset
+    Console.draw.hgradient({ x: 0, y: 0, w: 100, h: 40 }, :panel, :panel_d, 5)
+    assert_equal 5, outputs.sprites.size
+    assert_equal 0, outputs.sprites.first[:x]
+    assert_equal 40, outputs.sprites.first[:r]
+  end
+
+  test 'tracked draws one label per glyph' do
+    reset
+    r = Console.draw.tracked 'AB', x: 0, y: 0, spacing: 4
+    assert_equal 2, outputs.labels.size
+    assert_equal 'A', outputs.labels[0][:text]
+    assert r[:w] > 0
+  end
+
   test 'place resolves against bounds' do
     reset
     Console.draw.within({ x: 0, y: 0, w: 100, h: 100 }) do
@@ -1354,6 +1388,24 @@ class UISuite
     Console.draw.outputs.sprites.clear
     Console.draw.outputs.labels.clear
     Console.draw.outputs.borders.clear
+    Console.draw.outputs.lines.clear
+  end
+
+  def with_ui_input
+    pointer = Console.input.pointer.dup
+    store = Console.ui_store.dup
+    actions = {}
+    Console.input.actions.each { |k, v| actions[k] = v.dup }
+    begin
+      yield
+    ensure
+      Console.input.pointer.clear
+      pointer.each { |k, v| Console.input.pointer[k] = v }
+      Console.ui_store.clear
+      store.each { |k, v| Console.ui_store[k] = v }
+      Console.input.actions.clear
+      actions.each { |k, v| Console.input.actions[k] = v }
+    end
   end
 
   test 'label returns a measured rect' do
@@ -1376,6 +1428,82 @@ class UISuite
     with = Console.ui.panel x: 0, y: 0, w: 200, h: 200, pad: 0,
                             title: 'STATS', title_h: 40
     assert with[:h] < without[:h]
+  end
+
+  test 'a panel body is solid: no corner is cut out of it' do
+    reset
+    Console.draw.outputs.sprites.clear
+    Console.ui.panel x: 0, y: 0, w: 200, h: 200
+    triangles = 0
+    Console.draw.outputs.sprites.each { |s| triangles += 1 if s[:x2] }
+    assert_equal 0, triangles, 'a cut corner would leave a hole in the panel'
+  end
+
+  test 'a panel with an accent draws a rule along the top left' do
+    reset
+    Console.draw.outputs.sprites.clear
+    Console.ui.panel x: 0, y: 0, w: 200, h: 200, accent: :accent
+    rule = nil
+    Console.draw.outputs.sprites.each { |s| rule = s if s[:h] == 3 }
+    assert rule, 'the accent rule should be drawn'
+    assert_equal 0, rule[:x]
+  end
+
+  test 'panel with a shadow draws an offset rect under it' do
+    reset
+    Console.draw.outputs.sprites.clear
+    Console.ui.panel x: 0, y: 0, w: 200, h: 200, shadow: true
+    assert Console.draw.outputs.sprites.size >= 2
+  end
+
+  test 'button with a value draws the value on the right' do
+    reset
+    Console.ui.button x: 0, y: 0, w: 200, h: 40, text: 'GO', value: '50c'
+    found = false
+    Console.draw.outputs.labels.each { |l| found = true if l[:text] == '50c' }
+    assert found, 'the value should be drawn'
+  end
+
+  test 'a hovered button lifts off the resting one' do
+    reset
+    Console.draw.outputs.sprites.clear
+    with_ui_input do
+      Console.input.pointer[:x] = 50
+      Console.input.pointer[:y] = 20
+      hovered = Console.ui.button x: 0, y: 0, w: 100, h: 40, text: 'GO',
+                                   id: 'hover_me'
+      assert hovered[:hovered], 'the pointer is inside the button'
+      body = Console.draw.outputs.sprites.find do |s|
+        s[:x] == 0 && s[:y] == 0 && s[:w] == 100 && s[:h] == 40
+      end
+      hover_color = body[:r]
+
+      Console.input.pointer[:x] = 900
+      Console.input.pointer[:y] = 900
+      reset
+      Console.draw.outputs.sprites.clear
+      resting = Console.ui.button x: 0, y: 0, w: 100, h: 40, text: 'GO',
+                                  id: 'rest_me'
+      assert_equal false, resting[:hovered]
+      body = Console.draw.outputs.sprites.find do |s|
+        s[:x] == 0 && s[:y] == 0 && s[:w] == 100 && s[:h] == 40
+      end
+      rest_color = body[:r]
+      assert hover_color != rest_color,
+             'the hover should not look like the resting state'
+    end
+  end
+
+  test 'stat_row reports the bar it drew' do
+    reset
+    r = Console.ui.stat_row x: 0, y: 100, w: 200, text: 'Strength', value: 50, max: 100
+    assert_equal 200, r[:w]
+  end
+
+  test 'status_bar draws the items it is given' do
+    reset
+    Console.ui.status_bar items: [['Week', '1']], money: 2500
+    assert Console.draw.outputs.labels.size >= 2
   end
 
   test 'bar reports a clamped fraction' do
@@ -1411,15 +1539,17 @@ class UISuite
   test 'button fires on_click when the block reports a click' do
     reset
     fired = []
-    # Stand in for the pointer being over the button and going down.
-    Console.input.pointer[:x] = 50
-    Console.input.pointer[:y] = 20
-    Console.input.pointer[:down] = true
-    Console.input.pointer[:pressed] = true
-    r = Console.ui.button x: 0, y: 0, w: 100, h: 40, text: 'GO',
-                          id: 'fired', on_click: ->(id) { fired << id }
-    assert_equal 1, fired.size
-    assert_equal 'fired', fired[0]
+    with_ui_input do
+      # Stand in for the pointer being over the button and going down.
+      Console.input.pointer[:x] = 50
+      Console.input.pointer[:y] = 20
+      Console.input.pointer[:down] = true
+      Console.input.pointer[:pressed] = true
+      r = Console.ui.button x: 0, y: 0, w: 100, h: 40, text: 'GO',
+                            id: 'fired', on_click: ->(id) { fired << id }
+      assert_equal 1, fired.size
+      assert_equal 'fired', fired[0]
+    end
   end
 
   test 'menu returns the selected index' do
@@ -1443,22 +1573,371 @@ class UISuite
 
   test 'checkbox toggles on click' do
     reset
-    Console.input.pointer[:x] = 10
-    Console.input.pointer[:y] = 10
-    Console.input.pointer[:down] = true
-    Console.input.pointer[:pressed] = true
     key = 'test_checkbox'
-    Console.ui_store.delete key
-    r1 = Console.ui.checkbox x: 0, y: 0, key: key, text: 'on'
-    assert_equal true, r1[:value], 'the click should have switched it on'
-    assert_equal true, r1[:changed]
-    Console.input.pointer[:pressed] = false
-    r2 = Console.ui.checkbox x: 0, y: 0, key: key, text: 'on'
-    assert_equal true, r2[:value], 'no further press, so it stays on'
-    assert_equal false, r2[:changed]
-    Console.input.pointer[:pressed] = true
-    r3 = Console.ui.checkbox x: 0, y: 0, key: key, text: 'on'
-    assert_equal false, r3[:value], 'a second click switches it back off'
+    with_ui_input do
+      Console.input.pointer[:x] = 10
+      Console.input.pointer[:y] = 10
+      Console.input.pointer[:pressed] = true
+      Console.ui_store.delete key
+      r1 = Console.ui.checkbox x: 0, y: 0, key: key, text: 'on'
+      assert_equal true, r1[:value], 'the click should have switched it on'
+      assert_equal true, r1[:changed]
+      Console.input.pointer[:pressed] = false
+      r2 = Console.ui.checkbox x: 0, y: 0, key: key, text: 'on'
+      assert_equal true, r2[:value], 'no further press, so it stays on'
+      assert_equal false, r2[:changed]
+      Console.input.pointer[:pressed] = true
+      r3 = Console.ui.checkbox x: 0, y: 0, key: key, text: 'on'
+      assert_equal false, r3[:value], 'a second click switches it back off'
+    end
+  end
+
+  test 'panel casts a shadow by default and shadow:false suppresses it' do
+    reset
+    Console.ui.panel x: 0, y: 0, w: 200, h: 200
+    default_sprites = Console.draw.outputs.sprites.size
+    assert default_sprites >= 3, 'fill + edge + shadow expected'
+    shadow = Console.draw.outputs.sprites.find { |s| s[:y] == -6 }
+    assert shadow, 'the default panel should cast an offset shadow'
+
+    reset
+    Console.ui.panel x: 0, y: 0, w: 200, h: 200, shadow: false
+    assert_nil Console.draw.outputs.sprites.find { |s| s[:y] == -6 },
+               'shadow:false should remove the offset shadow'
+  end
+
+  test 'a titled panel draws its accent rule after the title plate' do
+    reset
+    Console.ui.panel x: 0, y: 0, w: 200, h: 200, title: 'STATS',
+                     title_h: 40, accent: :accent
+    sprites = Console.draw.outputs.sprites
+    plate_i = sprites.index { |s| s[:w] == 198 && s[:h] == 38 }
+    rule_i = sprites.index { |s| s[:h] == 3 && s[:w] == 32 }
+    assert plate_i, 'the inset title plate should be drawn'
+    assert rule_i, 'the accent rule should be drawn'
+    assert rule_i > plate_i,
+           'the accent rule must come after the title fill so it stays visible'
+  end
+
+  test 'an alpha 0 panel draws no opaque decoration' do
+    reset
+    Console.ui.panel x: 0, y: 0, w: 200, h: 200, title: 'STATS',
+                     accent: :accent, alpha: 0
+    sprites = Console.draw.outputs.sprites
+    opaque = sprites.select { |s| s[:a].nil? || s[:a] > 0 }
+    assert_equal 0, opaque.size,
+                 "alpha 0 should leave nothing opaque: #{opaque.inspect}"
+    assert_nil sprites.find { |s| s[:y] == -6 },
+               'an invisible panel should not cast a shadow'
+  end
+
+  test 'a custom panel keeps its colors, border and content rect' do
+    reset
+    opts = { x: 0, top: 100, w: 200, h: 200, pad: 10,
+             color: [10, 20, 30], border_color: :good }
+    r = Console.ui.panel opts
+    grid = $args.grid
+    assert_equal 10, r[:x]
+    assert_equal 180, r[:w]
+    assert_equal grid.h - 110, r[:y] + r[:h],
+                 'the content rect should still sit under the top edge'
+    body = Console.draw.outputs.sprites.find do |s|
+      s[:x] == 0 && s[:y] == grid.h - 300 && s[:w] == 200 &&
+        s[:h] == 200
+    end
+    assert body, 'the panel body should be drawn at the resolved rect'
+    assert_equal 10, body[:r]
+    assert_equal 20, body[:g]
+    assert_equal 30, body[:b]
+    borders = Console.draw.outputs.borders
+    assert_equal 220, borders.first[:g], 'the custom border color should win'
+  end
+
+  test 'button state colors: rest, hover, focus, click and disabled' do
+    reset
+    with_ui_input do
+      Console.input.pointer[:x] = 900
+      Console.input.pointer[:y] = 900
+      Console.input.pointer[:pressed] = false
+
+      r = Console.ui.button x: 0, y: 0, w: 100, h: 40, text: 'GO', id: 'st'
+      assert_equal false, r[:hovered]
+      body = Console.draw.outputs.sprites.find do |s|
+        s[:x] == 0 && s[:y] == 0 && s[:w] == 100 && s[:h] == 40
+      end
+      assert_equal 40, body[:r], 'resting button keeps the panel color'
+
+      reset
+      Console.input.pointer[:x] = 50
+      Console.input.pointer[:y] = 20
+      r = Console.ui.button x: 0, y: 0, w: 100, h: 40, text: 'GO', id: 'st'
+      assert r[:hovered]
+      body = Console.draw.outputs.sprites.find do |s|
+        s[:x] == 0 && s[:y] == 0 && s[:w] == 100 && s[:h] == 40
+      end
+      assert_equal 58, body[:r], 'hover uses panel_hi'
+      Console.input.pointer[:pressed] = false
+
+      reset
+      Console.input.pointer[:x] = 900
+      Console.input.pointer[:y] = 900
+      Console.ui_store['ui_focus'] = 'btn_st'
+      r = Console.ui.button x: 0, y: 0, w: 100, h: 40, text: 'GO', id: 'st'
+      assert r[:focused]
+      body = Console.draw.outputs.sprites.find do |s|
+        s[:x] == 0 && s[:y] == 0 && s[:w] == 100 && s[:h] == 40
+      end
+      assert_equal 35, body[:r], 'keyboard focus uses the selection color'
+      Console.ui_store.delete 'ui_focus'
+
+      reset
+      Console.input.pointer[:x] = 50
+      Console.input.pointer[:y] = 20
+      Console.input.pointer[:pressed] = true
+      r = Console.ui.button x: 0, y: 0, w: 100, h: 40, text: 'GO', id: 'st'
+      assert r[:clicked]
+      body = Console.draw.outputs.sprites.find do |s|
+        s[:x] == 0 && s[:y] == 0 && s[:w] == 100 && s[:h] == 40
+      end
+      assert_equal 96, body[:r], 'clicked uses the accent fill'
+      cap = Console.draw.outputs.labels.find { |l| l[:text] == 'GO' }
+      assert_equal 24, cap[:r], 'clicked caption defaults to dark ink'
+      Console.input.pointer[:pressed] = false
+
+      reset
+      Console.ui_store['ui_focus'] = 'btn_st'
+      ap = Console.input.actions[:accept][:pressed]
+      fired = []
+      begin
+        Console.input.actions[:accept][:pressed] = true
+        r = Console.ui.button x: 0, y: 0, w: 100, h: 40, text: 'GO',
+                              id: 'st', disabled: true,
+                              on_click: ->(i) { fired << i }
+      ensure
+        Console.input.actions[:accept][:pressed] = ap
+      end
+      assert_equal true, r[:disabled]
+      assert_equal false, r[:clicked], 'a disabled button must not click'
+      assert_equal 0, fired.size, 'on_click must not fire while disabled'
+      body = Console.draw.outputs.sprites.find do |s|
+        s[:x] == 0 && s[:y] == 0 && s[:w] == 100 && s[:h] == 40
+      end
+      assert_equal 28, body[:r], 'disabled uses panel_d'
+      accent_sprites = Console.draw.outputs.sprites.select do |s|
+        s[:r] == 96 && s[:g] == 200 && s[:b] == 255
+      end
+      assert_equal 0, accent_sprites.size,
+                   'a disabled button must not show focus accents'
+      cap = Console.draw.outputs.labels.find { |l| l[:text] == 'GO' }
+      assert_equal 150, cap[:r], 'disabled caption is muted'
+      Console.ui_store.delete 'ui_focus'
+    end
+  end
+
+  test 'button honors explicit text, active_text and value colors' do
+    reset
+    with_ui_input do
+      Console.input.pointer[:pressed] = true
+      Console.input.pointer[:x] = 50
+      Console.input.pointer[:y] = 20
+      Console.ui.button x: 0, y: 0, w: 200, h: 44, text: 'GO',
+                        value: '9c', text_color: [200, 10, 10],
+                        active_text_color: [250, 250, 10],
+                        value_color: [1, 2, 3]
+      cap = Console.draw.outputs.labels.find { |l| l[:text] == 'GO' }
+      assert_equal 250, cap[:g], 'explicit active_text_color wins on click'
+      val = Console.draw.outputs.labels.find { |l| l[:text] == '9c' }
+      assert_equal 2, val[:g], 'explicit value_color is respected'
+      assert_equal 10, cap[:x], 'caption sits at the left pad'
+      assert_equal 0.0, cap[:anchor_x]
+      assert_equal 188, val[:x], 'the value hugs the right edge'
+      assert_equal 1.0, val[:anchor_x]
+      go_w = Console.draw.measure('GO')[0]
+      vc_w = Console.draw.measure('9c')[0]
+      assert 10 + go_w < 188 - vc_w, 'caption and value must not collide'
+    end
+  end
+
+  test 'a button with a value left-aligns its caption by default' do
+    reset
+    Console.ui.button x: 0, y: 0, w: 200, h: 40, text: 'GO', value: '50c'
+    cap = Console.draw.outputs.labels.find { |l| l[:text] == 'GO' }
+    val = Console.draw.outputs.labels.find { |l| l[:text] == '50c' }
+    assert_equal 10, cap[:x], 'the caption starts at the left pad'
+    assert_equal 0.0, cap[:anchor_x]
+    assert_equal 188, val[:x], 'the value hugs the right edge'
+    assert_equal 1.0, val[:anchor_x]
+    go_w = Console.draw.measure('GO')[0]
+    vc_w = Console.draw.measure('50c')[0]
+    assert 10 + go_w < 188 - vc_w,
+           'caption and value must not collide'
+    reset
+    Console.ui.button x: 0, y: 0, w: 200, h: 40, text: 'GO', value: '50c',
+                      align: :center
+    cap = Console.draw.outputs.labels.find { |l| l[:text] == 'GO' }
+    assert_equal 0.5, cap[:anchor_x]
+  end
+
+  test 'button shadow:false removes the drop shadow' do
+    reset
+    Console.ui.button x: 0, y: 0, w: 100, h: 40, text: 'GO',
+                      shadow: false
+    assert_nil Console.draw.outputs.sprites.find { |s| s[:y] == -6 },
+               'shadow:false should remove the button shadow'
+    reset
+    Console.ui.button x: 0, y: 0, w: 100, h: 40, text: 'GO'
+    assert Console.draw.outputs.sprites.find { |s| s[:y] == -6 },
+           'buttons shadow by default'
+  end
+
+  test 'bar fill geometry is identical at zero, partial and full' do
+    reset
+    r0 = Console.ui.bar x: 0, y: 0, w: 100, h: 20, value: 0, max: 10,
+                        text: 'x'
+    reset
+    r5 = Console.ui.bar x: 0, y: 0, w: 100, h: 20, value: 5, max: 10,
+                        text: 'x'
+    reset
+    r9 = Console.ui.bar x: 0, y: 0, w: 100, h: 20, value: 50, max: 10,
+                        text: 'x'
+    assert_equal r0[:rect], r5[:rect]
+    assert_equal r5[:rect], r9[:rect]
+    assert_equal 0.0, r0[:perc]
+    assert_equal 0.5, r5[:perc]
+    assert_equal 1.0, r9[:perc]
+    plate = Console.draw.outputs.sprites.find do |s|
+      s[:x] > r9[:rect][:x] && s[:x] < r9[:rect][:x] + r9[:rect][:w] &&
+        s[:r] == 28 && s[:g] == 29 && s[:b] == 40
+    end
+    assert plate, 'the caption should sit on a panel_d plate'
+  end
+
+  test 'chip measures its plate, honours top: and keeps opts intact' do
+    reset
+    opts = { x: 30, top: 120, text: 'hp 3', bg: :good, color: :dark,
+             size_px: 16, pad: 8 }
+    snapshot = opts.dup
+    grid = $args.grid
+    r = Console.ui.chip opts
+    assert_equal opts, snapshot, 'chip must not mutate the options hash'
+    assert_equal grid.h - 120, r[:y] + r[:h], 'top: should anchor the chip'
+    label = Console.draw.outputs.labels.find { |l| l[:text] == 'hp 3' }
+    tw, th = Console.draw.measure('hp 3', nil, 16, nil)
+    assert label[:x] >= r[:x] && label[:x] + tw <= r[:x] + r[:w],
+           'the measured plate must contain the label'
+    assert label[:y] >= r[:y] && label[:y] + th <= r[:y] + r[:h],
+           'the measured plate must contain the label vertically'
+    plate = Console.draw.outputs.sprites.find do |s|
+      s[:x] == r[:x] && s[:y] == r[:y] && s[:w] == r[:w] && s[:h] == r[:h]
+    end
+    assert_equal 96, plate[:r], 'custom bg should paint the plate'
+    assert_equal 24, label[:r], 'custom text color should reach the label'
+  end
+
+  test 'status_bar money chip is measured, accent2 and right aligned' do
+    reset
+    grid = $args.grid
+    Console.ui.status_bar items: [], money: 999999999
+    chip_label = Console.draw.outputs.labels.find do |l|
+      l[:text] == '999999999 CR'
+    end
+    assert chip_label, 'the money chip text should be drawn'
+    assert_equal 255, chip_label[:r], 'money uses accent2 (orange)'
+    mtw, mth = Console.draw.measure('999999999 CR')
+    chip_w = mtw + 12
+    chip_h = mth + 12
+    plate = Console.draw.outputs.sprites.find do |s|
+      s[:w] == chip_w && s[:h] == chip_h && s[:r] == 28 && s[:g] == 29
+    end
+    assert plate, 'the money chip plate should be drawn'
+    assert_equal grid.w - 20 - chip_w, plate[:x],
+                 'the chip right edge sits at the w-20 margin'
+    assert chip_label[:x] > plate[:x], 'the label sits inside the plate'
+    assert chip_label[:x] + mtw <= plate[:x] + plate[:w],
+           'the label stays inside the plate'
+  end
+
+  test 'card centers the same rect and honors shadow:false' do
+    reset
+    grid = $args.grid
+    r = Console.ui.card w: 200, h: 100, dim: false
+    assert_equal grid.w / 2.0 - 100, r[:x]
+    assert_equal grid.h / 2.0 - 50, r[:y]
+    assert Console.draw.outputs.sprites.find { |s| s[:y] == r[:y] - 6 },
+           'cards shadow by default'
+    reset
+    r = Console.ui.card w: 200, h: 100, dim: false, shadow: false
+    assert_nil Console.draw.outputs.sprites.find { |s| s[:y] == r[:y] - 6 },
+               'shadow:false removes the card shadow'
+  end
+
+  test 'an explicit text_color wins over the clicked dark ink' do
+    reset
+    with_ui_input do
+      Console.input.pointer[:pressed] = true
+      Console.input.pointer[:x] = 50
+      Console.input.pointer[:y] = 20
+      Console.ui.button x: 0, y: 0, w: 200, h: 44, text: 'GO',
+                        text_color: [200, 10, 10]
+      cap = Console.draw.outputs.labels.find { |l| l[:text] == 'GO' }
+      assert_equal 200, cap[:r]
+      assert_equal 10, cap[:g]
+      assert_equal 10, cap[:b]
+    end
+  end
+
+  test 'a button subline stays inside a 44px row' do
+    reset
+    r = Console.ui.button x: 0, y: 0, w: 200, h: 44, text: 'OPTIONS',
+                          sub: 'adjust settings'
+    cap = Console.draw.outputs.labels.find { |l| l[:text] == 'OPTIONS' }
+    sub = Console.draw.outputs.labels.find { |l| l[:text] == 'adjust settings' }
+    assert cap, 'the caption should be drawn'
+    assert sub, 'the subline should be drawn'
+    cw, ch = Console.draw.measure('OPTIONS', nil, 20, nil)
+    sw, sh = Console.draw.measure('adjust settings', nil, 14, nil)
+    assert cap[:y] + (ch / 2.0) <= r[:rect][:y] + 44 + 0.01,
+           'the caption must not poke above the row'
+    assert cap[:y] - (ch / 2.0) >= r[:rect][:y] - 0.01,
+           'the caption must not poke below the row'
+    assert sub[:y] + sh <= cap[:y] - (ch / 2.0) - 1.0,
+           'the subline should sit under the caption with a gap'
+    assert sub[:y] >= r[:rect][:y] - 0.01,
+           'the subline must not poke below the row'
+    assert_equal 20, cap[:size_px]
+    assert_equal 14, sub[:size_px]
+  end
+
+  test 'tiny widgets emit no negative-size or overflowing sprites' do
+    reset
+    with_ui_input do
+      Console.ui_store['ui_focus'] = 'btn_tiny'
+      Console.ui_store['tiny_check'] = true
+      audit = lambda do |rx, ry, rw, rh|
+        Console.draw.outputs.sprites.each do |s|
+          w = s[:w] || 0
+          h = s[:h] || 0
+          assert w >= 0 && h >= 0,
+                 "negative sprite #{[s[:x], s[:y], w, h].inspect}"
+          next if s[:y] < ry - 1
+          assert s[:x] >= rx - 0.01 && s[:x] + w <= rx + rw + 0.01 &&
+                 s[:y] >= ry - 0.01 && s[:y] + h <= ry + rh + 0.01,
+                 "sprite escapes its widget: #{s.inspect}"
+        end
+        Console.draw.outputs.borders.each do |b|
+          assert (b[:w] || 0) >= 0 && (b[:h] || 0) >= 0,
+                 "negative border #{[b[:x], b[:y], b[:w], b[:h]].inspect}"
+        end
+      end
+      Console.ui.button x: 0, y: 0, w: 4, h: 4, text: 'X', id: 'tiny'
+      audit.call 0, 0, 4, 4
+      reset
+      Console.ui.checkbox x: 20, y: 0, box: 1, key: 'tiny_check', text: ''
+      audit.call 20, 0, 1, 1
+      reset
+      Console.ui.panel x: 40, y: 0, w: 4, h: 4, title: 'T', title_h: 4
+      audit.call 40, 0, 4, 4
+    end
   end
 end
 
@@ -1502,6 +1981,24 @@ end
 class RuntimeSuite
   include Console::Test
 
+  class ProbeOutputs
+    attr_accessor :background_color
+  end
+
+  class ProbeArgs
+    def initialize(outputs)
+      @outputs = outputs
+    end
+
+    def grid
+      $args.grid
+    end
+
+    def outputs
+      @outputs
+    end
+  end
+
   test 'console is booted' do
     assert Console.booted?
   end
@@ -1514,6 +2011,56 @@ class RuntimeSuite
   test 'screen tracks the live grid' do
     assert_equal $args.grid.w, Console.screen[:w]
     assert_equal $args.grid.h, Console.screen[:h]
+  end
+
+  test 'tick refreshes the default background for scene carts' do
+    ivars = %i[@scenes @cart @tweens @particles @anim @entities @camera
+               @input @draw @ui @args @screen @warnings @show_hud
+               @shot_path @shot_at @quit_after]
+    saved = {}
+    ivars.each { |iv| saved[iv] = Console.instance_variable_get(iv) }
+    saved_bg = $args.outputs.background_color
+    begin
+      Console.instance_variable_set :@scenes,
+                                    Console::SceneController.new($args)
+      Console.instance_variable_set :@cart, Object.new
+      Console.instance_variable_set :@tweens, Console::TweenHost.new
+      Console.instance_variable_set :@particles, Console::Particles.new
+      Console.instance_variable_set :@anim, Console::Anim.new($args)
+      Console.instance_variable_set :@entities, Console::EntityStore.new
+      Console.instance_variable_set :@camera, Console::Camera.new($args)
+      Console.instance_variable_set :@input, Console::Input.new($args)
+      Console.instance_variable_set :@draw, Console::Draw.new($args)
+      Console.instance_variable_set :@ui, Console::UI.new(Console)
+      Console.instance_variable_set :@warnings, []
+      Console.instance_variable_set :@show_hud, false
+      Console.instance_variable_set :@shot_path, nil
+      Console.instance_variable_set :@shot_at, nil
+      Console.instance_variable_set :@quit_after, nil
+
+      outs = ProbeOutputs.new
+      probe_args = ProbeArgs.new outs
+
+      scenes = Console.scenes
+      scenes.define :bg_probe, { render: ->(_) {} }
+      scenes.goto :bg_probe
+      outs.background_color = [99, 99, 99]
+      Console.tick probe_args
+      assert_equal Console::Palette.to_a(:dark), outs.background_color
+      outs.background_color = [99, 99, 99]
+      Console.tick probe_args
+      assert_equal Console::Palette.to_a(:dark), outs.background_color
+
+      scenes.define :bg_probe_paint,
+                    { render: ->(_) { Console.draw_background(:good) } }
+      scenes.goto :bg_probe_paint
+      outs.background_color = [99, 99, 99]
+      Console.tick probe_args
+      assert_equal Console::Palette.to_a(:good), outs.background_color
+    ensure
+      ivars.each { |iv| Console.instance_variable_set(iv, saved[iv]) }
+      $args.outputs.background_color = saved_bg
+    end
   end
 
   test 'rand_int stays inside its range' do

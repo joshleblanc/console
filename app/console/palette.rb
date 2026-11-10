@@ -13,6 +13,7 @@ module Console
       dark:    [24, 24, 32],
       panel:   [40, 42, 56],
       panel_d: [28, 29, 40],
+      panel_hi: [58, 63, 82],
       accent:  [96, 200, 255],
       accent2: [255, 176, 64],
       good:    [96, 220, 140],
@@ -20,6 +21,9 @@ module Console
       bad:     [255, 88, 88],
       text:    [232, 236, 244],
       muted:   [150, 156, 172],
+      border:  [67, 76, 96],
+      edge:    [79, 90, 112],
+      selection: [35, 64, 83],
       shadow:  [0, 0, 0, 160]
     }
 
@@ -63,8 +67,13 @@ module Console
       muted: :muted,
       panel: :panel,
       panel_d: :panel_d,
-      border: :muted,
+      panel_hi: :panel_hi,
+      border: :border,
+      edge: :edge,
+      selection: :selection,
       accent: :accent,
+      accent2: :accent2,
+      shadow: true,
       pad: 6,
       row_h: 34,
       row_gap: 6

@@ -657,7 +657,17 @@ draw.sprite path: :hero, x: 0, y: 0, w: 32, h: 32
 draw.line   0, 0, 100, 100, :white, 2
 draw.grid   x: 0, y: 0, w: 200, h: 100, cols: 8, rows: 4
 draw.bar    { x: 0, y: 0, w: 100, h: 10 }, 5, 10
+draw.tracked 'STATUS', x: 24, y: 700, size_px: 14, spacing: 3
+draw.triangle [0, 0], [40, 0], [0, 40], :accent
+draw.vgradient { x: 0, y: 0, w: 200, h: 100 }, :panel, :panel_d
+draw.hgradient { x: 0, y: 0, w: 200, h: 100 }, :black, :panel
 ```
+
+**There is no gradient, no rounded rectangle and no polygon.** A gradient is
+a stack of bands (`vgradient`, `hgradient`), a diagonal edge is a solid
+triangle (`triangle`), and a rounded corner has to be faked with steps.
+`tracked` draws one glyph at a time, which is what letter-spaced capitals
+are: they read as furniture rather than as a list of strings.
 
 Every method returns the rect it drew, so calls compose and can be hit-tested
 without recomputing geometry.
@@ -722,7 +732,46 @@ ui.checkbox x: 0, top: 470, key: 'grid', text: 'grid'
 ui.menu     x: 0, top: 510, w: 300, items: %w[PLAY QUIT], key: 'main'
 ui.card     w: 520, h: 300          # centred modal, dims the screen
 ui.hud                           # the debug overlay
+ui.tracked   x: 0, top: 20, text: 'STATUS'
+ui.stat_row  x: 0, top: 60, w: 200, text: 'Strength', value: 50, max: 100
+ui.status_bar items: [['Week', '1'], ['Turn', '0']], money: 2500
+ui.vignette                        # darkens the edges of the screen
+ui.scrim     x: 0, y: 0, w: 800, h: 720   # a wash that fades out
 ```
+
+**Widgets ship with a restrained depth pass by default.** Panels and buttons
+cast a subtle offset shadow, panels get a hairline top highlight, titled panels a
+side accent strip, and buttons move through resting, hover, focus and click
+states on their own. A button can still carry a value on the right and a
+second line underneath, which is what turns a list of rows into something
+you can click:
+
+```ruby
+ui.panel x: 40, top: 80, w: 400, h: 200, title: 'STATS',
+          accent: :accent
+
+ui.button x: 40, top: 300, w: 400, h: 48, text: 'Assemble Frames',
+           value: '120c', active_color: :good
+```
+
+The defaults are all overridable:
+
+- `shadow:` (on `ui.panel`, `ui.button` and `ui.card`) is **on** by default;
+  pass `shadow: false` for a flat surface. A fully transparent panel
+  (`alpha: 0`) casts no shadow and draws no opaque decoration.
+- `accent:` still draws the panel's top-left rule and recolors a titled
+  panel's side strip; `accent: false` removes the accent decoration.
+- Button colours resolve per state: `color:`/`hover_color:` for the resting
+  and hover fills, `active_color:` for the clicked fill. The caption uses
+  `text_color:` at rest and `active_text_color:` (default `:dark`) while
+  clicked — `active_text_color:` wins over `text_color:` in that state, and
+  `value_color:`/`sub_color:` override their own elements. `disabled: true`
+  mutes all of it.
+- Geometry is unchanged: `w:`, `h:`, `pad:`, `title_h:` and the returned
+  content `:rect` mean exactly what they did before, so an existing cart
+  keeps its layout — only the surface gains the new defaults. The default
+  `:dark` background is refreshed for scene carts too, before a scene's own
+  `background` call can override it.
 
 Each returns `:rect` plus what matters:
 

@@ -75,15 +75,27 @@ module Console
     # background.
     def chip(options = {})
       opts = options.dup
-      x = opts[:x] || 0
-      y = opts[:y] || 0
       text = opts.delete(:text).to_s
       bg = opts.delete(:bg) || Style.get(:panel_d)
       pad = opts.delete(:pad) || 6
-      tr = draw.text text, opts.merge(x: x + pad, y: y + pad)
-      box = { x: x, y: y, w: tr[:w] + (pad * 2), h: tr[:h] + (pad * 2) }
-      draw.rect box.merge(color: bg)
-      box
+      tw, th = draw.measure(text, opts[:size_enum], opts[:size_px],
+                            opts[:font])
+      w = tw + (pad * 2)
+      h = th + (pad * 2)
+      r = box(opts, w, h)
+      draw.rect r.merge(color: bg)
+      draw.border r.merge(color: Style.get(:border)), 1
+      if r[:w] > 2 && r[:h] > 2
+        draw.rect x: r[:x] + 1, y: r[:y] + r[:h] - 2,
+                  w: r[:w] - 2, h: 1,
+                  color: Style.get(:edge), alpha: 100
+      end
+      tsp = opts.dup
+      tsp.delete :x
+      tsp.delete :y
+      tsp.delete :top
+      draw.text text, tsp.merge(x: r[:x] + pad, y: r[:y] + pad)
+      r
     end
 
     # --- containers -------------------------------------------------------
@@ -101,20 +113,51 @@ module Console
       color = opts.delete(:color) || Style.get(:panel)
       alpha = opts.delete(:alpha)
       border_color = opts.delete(:border_color)
+      shadow = opts.key?(:shadow) ? opts.delete(:shadow) : Style.get(:shadow)
+      accent = opts.delete(:accent)
       r = box(opts, w, h)
       x = r[:x]
       y = r[:y]
 
+      if shadow && alpha != 0
+        draw.rect x: x + 4, y: y - 6, w: w, h: h, color: :black, alpha: 90
+      end
+
+      # The body is a solid rectangle. Cutting a corner out of it leaves a
+      # hole, and the picture behind shows through the notch.
       draw.panel r.merge(color: color, alpha: alpha, border_color: border_color)
+
       top = y + h
       if title
-        draw.rect x: x, y: top - title_h, w: w, h: title_h,
-                  color: opts[:title_color] || Style.get(:panel_d)
-        draw.text title, x: x + pad, y: top - (title_h / 2.0),
-                  anchor_y: 0.5, color: Style.get(:accent)
-        draw.line x, top - title_h, x + w, top - title_h, Style.get(:border)
+        plate = { x: x + 1, y: top - title_h + 1, w: w - 2, h: title_h - 2 }
+        if plate[:w] > 0 && plate[:h] > 0
+          draw.rect plate.merge(color: opts[:title_color] || Style.get(:panel_d),
+                                alpha: alpha)
+          unless accent == false
+            sw = plate[:w] - 2 < 3 ? plate[:w] - 2 : 3
+            strip = { x: x + 2, y: plate[:y] + 1, w: sw,
+                      h: plate[:h] - 2 }
+            if strip[:w] > 0 && strip[:h] > 0
+              draw.rect strip.merge(color: accent || Style.get(:muted),
+                                    alpha: alpha)
+            end
+          end
+        end
+        tx = x + pad + (accent == false ? 0 : 6)
+        draw.text title, x: tx, y: top - (title_h / 2.0),
+                  anchor_y: 0.5, color: Style.get(:text), alpha: alpha
+        draw.rect x: x, y: top - title_h, w: w, h: 1,
+                  color: Style.get(:border), alpha: alpha
         top -= title_h
       end
+
+      # An accent rule along the top left.
+      if accent
+        rule = 32 < w ? 32 : w
+        draw.rect x: x, y: y + h - 3, w: rule, h: 3, color: accent,
+                  alpha: alpha
+      end
+
       inner = Geom.inset({ x: x, y: y, w: w, h: h }, pad)
       inner[:h] = (top - pad) - inner[:y]
       inner
@@ -146,7 +189,15 @@ module Console
       if show_text
         caption = show_text.is_a?(Symbol) ? show_text.to_s : show_text
         caption = "#{value}/#{max} #{caption}" if show_counts
-        draw.text caption, x: x + (w / 2.0), y: y + (h / 2.0),
+        tw, th = draw.measure(caption)
+        pw = tw + 12
+        ph = th + 6
+        pw = w if pw > w
+        ph = h if ph > h
+        px = x + ((w - pw) / 2.0)
+        py = y + ((h - ph) / 2.0)
+        draw.rect x: px, y: py, w: pw, h: ph, color: Style.get(:panel_d)
+        draw.text caption, x: px + (pw / 2.0), y: py + (ph / 2.0),
                   anchor_x: 0.5, anchor_y: 0.5, color: Style.get(:text)
       end
 
@@ -176,6 +227,12 @@ module Console
       filled = value.to_i
       cells.each_with_index do |c, i|
         draw.rect c.merge(color: (i < filled ? color : off))
+        if c[:w] > 2 && c[:h] > 2
+          draw.border c.merge(color: Style.get(:border)), 1
+          draw.rect x: c[:x] + 1, y: c[:y] + c[:h] - 2,
+                    w: c[:w] - 2, h: 1,
+                    color: Style.get(:edge), alpha: 80
+        end
       end
       { rect: r, cells: cells, value: value }
     end
@@ -225,15 +282,48 @@ module Console
         store[key] = value if key
       end
 
-      track = { x: x, y: y + ((h - 8) / 2.0), w: w, h: 8 }
+      track_h = h < 8 ? h : 8
+      track = { x: x, y: y + ((h - track_h) / 2.0), w: w, h: track_h }
       draw.rect track.merge(color: Style.get(:panel_d))
+      if track[:w] > 2 && track[:h] > 2
+        draw.rect x: track[:x], y: track[:y] + track[:h] - 1,
+                  w: track[:w], h: 1,
+                  color: Style.get(:dark), alpha: 130
+        draw.rect x: track[:x], y: track[:y], w: track[:w], h: 1,
+                  color: Style.get(:edge), alpha: 80
+      end
       perc = Geom.perc(value - min, max - min)
-      draw.rect x: track[:x], y: track[:y], w: track[:w] * perc, h: track[:h],
-                 color: color
-      knob_w = 14.0
+      fill_x = track[:x] + 1
+      avail_w = track[:w] - 2
+      avail_h = track[:h] - 2
+      if avail_w > 0 && avail_h > 0
+        fw = avail_w * perc
+        draw.rect x: fill_x, y: track[:y] + 1, w: fw, h: avail_h,
+                  color: color if fw > 0
+      end
+      knob_w = w < 14 ? w : 14
       knob_x = x + ((w - knob_w) * perc)
-      draw.rect x: knob_x, y: y, w: knob_w, h: h,
-                 color: (focused ? :white : color)
+      knob_h = h - 6
+      knob_h = h if knob_h < 4
+      ky = y + ((h - knob_h) / 2.0)
+      kr = { x: knob_x, y: ky, w: knob_w, h: knob_h }
+      if knob_w > 0 && knob_h > 0
+        draw.rect x: knob_x + 2, y: ky - 3, w: knob_w, h: knob_h,
+                  color: :black, alpha: 90
+        draw.rect kr.merge(color: (focused ? :white : Style.get(:panel_hi)))
+        if knob_w > 2 && knob_h > 2
+          draw.rect x: knob_x + 1, y: ky + knob_h - 2,
+                    w: knob_w - 2, h: 1,
+                    color: Style.get(:edge), alpha: 100
+        end
+        if knob_w >= 6 && knob_h >= 10
+          draw.rect x: knob_x + (knob_w / 2.0) - 1,
+                    y: ky + (knob_h * 0.28), w: 2, h: knob_h * 0.44,
+                    color: :dark
+        end
+        draw.border kr.merge(color: (focused ? Style.get(:accent)
+                                              : Style.get(:border))), 1
+      end
       draw.text value.to_s, x: x + w + 8, y: y + (h / 2.0), anchor_y: 0.5,
                 color: Style.get(:muted)
 
@@ -256,8 +346,20 @@ module Console
       on_click = opts.delete(:on_click)
       color = opts.delete(:color) || Style.get(:panel)
       active_color = opts.delete(:active_color) || Style.get(:accent)
-      text_color = opts.delete(:text_color) || Style.get(:text)
       disabled = opts.delete(:disabled) ? true : false
+      hover_color = opts.delete(:hover_color) || Style.get(:panel_hi)
+      shadow = opts.key?(:shadow) ? opts.delete(:shadow) : Style.get(:shadow)
+      accent = opts.delete(:accent)
+      accent = Style.get(:accent) if accent.nil?
+      value = opts.delete(:value)
+      sub = opts.delete(:sub)
+      align = opts.delete(:align)
+      value_color = opts.delete(:value_color)
+      sub_color = opts.delete(:sub_color)
+      tc_given = opts.key?(:text_color)
+      text_color = opts.delete(:text_color)
+      atc_given = opts.key?(:active_text_color)
+      active_text_color = opts.delete(:active_text_color) || :dark
 
       r = box(opts, w, h)
       x = r[:x]
@@ -284,18 +386,116 @@ module Console
       end
       on_click.call(id) if clicked && on_click
 
+      # The button lifts under the pointer. A control that gives no
+      # feedback until you press it does not feel like a control, so the
+      # hover is part of the default rather than an option.
       bg = if disabled
             Style.get(:panel_d)
-          elsif clicked || focused
+          elsif clicked
             active_color
+          elsif hovered
+            hover_color
+          elsif focused
+            Style.get(:selection)
           else
             color
           end
-      tc = disabled ? Style.get(:muted) : text_color
+      lit = !disabled && (hovered || focused || clicked)
+
+      active_ink = if atc_given
+                     active_text_color
+                   elsif tc_given
+                     text_color
+                   else
+                     :dark
+                   end
+      ink = if disabled
+              Style.get(:muted)
+            elsif clicked
+              active_ink
+            elsif hovered
+              tc_given ? text_color : :white
+            else
+              tc_given ? text_color : Style.get(:text)
+            end
+      cap_c = ink
+      val_c = disabled ? Style.get(:muted) : (value_color || ink)
+      sub_c = if disabled
+                Style.get(:muted)
+              elsif sub_color
+                sub_color
+              elsif clicked
+                active_ink
+              else
+                Style.get(:muted)
+              end
+
+      if shadow && !disabled
+        draw.rect x: x + 4, y: y - 6, w: w, h: h, color: :black, alpha: 80
+      end
       draw.rect r.merge(color: bg)
-      draw.border r.merge(color: Style.get(:border)), 1
-      draw.text text, x: x + (w / 2.0), y: y + (h / 2.0),
-                anchor_x: 0.5, anchor_y: 0.5, color: tc
+      if !disabled && w > 2 && h > 2
+        draw.rect x: x + 1, y: y + h - 2, w: w - 2, h: 1,
+                  color: Style.get(:edge), alpha: 100
+      end
+      # An accent bar on the left, and a lit rule along the top.
+      if lit && accent && w > 6
+        my = h >= 12 ? 4 : 2
+        mh = h - (my * 2)
+        mw = w - 6 < 3 ? w - 6 : 3
+        if mh > 0 && mw > 0
+          draw.rect x: x + 3, y: y + my, w: mw, h: mh, color: accent
+        end
+      end
+      if disabled
+        draw.border r.merge(color: Style.get(:border), alpha: 130), 1
+      elsif lit && accent
+        draw.border r.merge(color: accent), 1
+      else
+        draw.border r.merge(color: Style.get(:border)), 1
+      end
+
+      # The caption, and a second line under it when there is one.
+      cap_size = sub.nil? ? nil : 20
+      val_w = value.nil? ? 0 : draw.measure(value.to_s, nil, cap_size, nil)[0]
+      zone_l = x + 10
+      zone_r = x + w - 12 - (value.nil? ? 0 : val_w + 8)
+      zone_r = zone_l + 1 if zone_r < zone_l + 1
+      a = align || (value.nil? ? :center : :left)
+      cap_ax = a == :center ? 0.5 : (a == :right ? 1.0 : 0.0)
+      if a == :center
+        cap_x = (zone_l + zone_r) / 2.0
+      elsif a == :right
+        cap_x = zone_r
+      else
+        cap_x = zone_l
+      end
+      if sub.nil?
+        cap_y = y + (h / 2.0)
+      else
+        cap_m = draw.measure(text.to_s, nil, 20, nil)
+        sub_m = draw.measure(sub.to_s, nil, 14, nil)
+        block_h = cap_m[1] + 2 + sub_m[1]
+        block_top = y + ((h - block_h) / 2.0) + block_h
+        cap_y = block_top - (cap_m[1] / 2.0)
+        sub_y = block_top - cap_m[1] - 2 - sub_m[1]
+        sub_y = y + 1 if sub_y < y + 1
+        cap_y = y + h - 2 if cap_y > y + h - 2
+        cap_y = y + 2 if cap_y < y + 2
+        draw.text sub.to_s, x: (a == :center ? cap_x : zone_l),
+                  y: sub_y, anchor_x: (a == :center ? 0.5 : 0.0),
+                  color: sub_c, size_px: 14
+      end
+      draw.text text, x: cap_x, y: cap_y,
+                anchor_x: cap_ax, anchor_y: 0.5, color: cap_c,
+                size_px: cap_size
+
+      # A value on the right, for a row that carries a number.
+      unless value.nil?
+        draw.text value.to_s, x: x + w - 12, y: cap_y,
+                  anchor_x: 1.0, anchor_y: 0.5, color: val_c,
+                  size_px: cap_size
+      end
 
       { rect: r, hovered: hovered, focused: focused, clicked: clicked,
         disabled: disabled, id: id, text: text }
@@ -319,8 +519,31 @@ module Console
         value = !value
         store[key] = value
       end
-      draw.border r.merge(color: Style.get(:accent)), 2
-      draw.rect Geom.inset(r, 5).merge(color: Style.get(:accent)) if value
+      hovered = input.pointer_inside?(r)
+      draw.rect r.merge(color: Style.get(:panel_d))
+      bt = size.to_i
+      if bt > 0
+        draw.border r.merge(color: (hovered ? Style.get(:accent)
+                                            : Style.get(:border))),
+                   bt < 2 ? bt : 2
+      end
+      if value
+        inset = size >= 16 ? 4 : 2
+        sq = Geom.inset(r, inset)
+        if sq[:w] > 0 && sq[:h] > 0
+          draw.rect sq.merge(color: Style.get(:accent))
+          if sq[:w] >= 8 && sq[:h] >= 8
+            ax = sq[:x] + (sq[:w] * 0.24)
+            ay = sq[:y] + (sq[:h] * 0.50)
+            bx = sq[:x] + (sq[:w] * 0.42)
+            by = sq[:y] + (sq[:h] * 0.26)
+            cx = sq[:x] + (sq[:w] * 0.76)
+            cy = sq[:y] + (sq[:h] * 0.74)
+            draw.line ax, ay, bx, by, :dark, 2
+            draw.line bx, by, cx, cy, :dark, 2
+          end
+        end
+      end
       draw.text text, x: x + size + 10, y: y + (size / 2.0), anchor_y: 0.5
       { rect: r, value: value, changed: clicked }
     end
@@ -403,6 +626,156 @@ module Console
         hovered: hovered_index >= 0 }
     end
 
+    # --- typography ------------------------------------------------------
+
+    # Letter-spaced text.
+    #
+    #   ui.tracked x: 24, y: 700, text: 'STATUS'
+    #
+    # Tracked caps read as furniture rather than as a list of strings.
+    def tracked(options = {})
+      opts = options.dup
+      str = opts.delete(:text).to_s
+      opts[:spacing] ||= 2
+      draw.tracked str, opts
+    end
+
+    # --- readouts --------------------------------------------------------
+
+    # A labelled number with a bar under it.
+    #
+    #   ui.stat_row x: 0, y: 0, w: 200, text: 'Strength', value: 50, max: 100
+    #
+    # A base value is drawn as a ghost segment behind the fill, so a bonus
+    # from equipment is visible at a glance.
+    def stat_row(options = {})
+      opts = options.dup
+      x = opts[:x] || 0
+      y = opts[:y] || 0
+      w = opts.delete(:w) || 100
+      caption = opts.delete(:text).to_s
+      value = opts.delete(:value) || 0
+      max = opts.delete(:max) || 100
+      max = 1 if max.to_i < 1
+      base = opts.delete(:base) || 0
+      color = opts.delete(:color) || Style.get(:accent)
+      label_color = opts.delete(:label_color) || Style.get(:text)
+      value_color = opts.delete(:value_color) || color
+      bar_h = opts.delete(:bar_h) || 6
+      size = opts.delete(:size)
+      value_size = opts.delete(:value_size)
+
+      label_spec = { x: x, y: y, color: label_color }
+      label_spec[:size_px] = size if size
+      draw.text caption, label_spec
+      value_spec = { x: x + w, y: y, anchor_x: 1.0, color: value_color }
+      value_spec[:size_px] = value_size if value_size
+      draw.text value.to_s, value_spec
+
+      bar_y = y - bar_h - 6
+      draw.rect x: x, y: bar_y, w: w, h: bar_h, color: Style.get(:panel_d)
+      base_w = w * (base.to_f / max.to_f)
+      base_w = 0 if base_w < 0
+      base_w = w if base_w > w
+      draw.rect x: x, y: bar_y, w: base_w, h: bar_h, color: color, alpha: 70 if base_w > 0
+      fill = w * (value.to_f / max.to_f)
+      fill = 0 if fill < 0
+      fill = w if fill > w
+      draw.rect x: x, y: bar_y, w: fill, h: bar_h, color: color if fill > 0
+      { x: x, y: bar_y, w: w, h: bar_h }
+    end
+
+    # --- chrome ----------------------------------------------------------
+
+    # The strip across the top of a screen.
+    #
+    #   ui.status_bar items: [['Week', '1'], ['Turn', '0']], money: 2500
+    #
+    # The items are [caption, value] pairs. The money sits on the right.
+    def status_bar(options = {})
+      opts = options.dup
+      items = opts.delete(:items) || []
+      money = opts.delete(:money)
+      x = opts[:x] || 0
+      w = opts.delete(:w) || @console.args.grid.w
+      h = opts.delete(:h) || 44
+      r = box(opts, w, h)
+      x = r[:x]
+      y = r[:y]
+
+      draw.rect x: x, y: y - 3, w: w, h: h, color: :black, alpha: 120
+      draw.rect x: x, y: y, w: w, h: h, color: Style.get(:panel)
+      draw.line x, y + h, x + w, y + h, Style.get(:border), 1
+      seg = 32 < w ? 32 : w
+      draw.line x, y + h, x + seg, y + h, Style.get(:accent), 1
+
+      cx = x + 20
+      items.each_with_index do |item, i|
+        if i > 0
+          draw.line cx - 13, y + 12, cx - 13, y + h - 12,
+                    Style.get(:border), 1
+        end
+        caption = item[0].to_s
+        value = item[1].to_s
+        color = item[2] || Style.get(:text)
+        lw = draw.tracked(caption, x: cx, y: y + (h / 2.0), anchor_y: 0.5,
+                          color: Style.get(:muted), size_px: 12)[:w]
+        vw = draw.measure(value)[0]
+        draw.text value, x: cx + lw + 10, y: y + (h / 2.0), anchor_y: 0.5,
+                  color: color
+        cx += lw + 10 + vw + 26
+      end
+
+      unless money.nil?
+        money_text = money.to_s + ' CR'
+        mtw, mth = draw.measure(money_text)
+        chip_w = mtw + 12
+        chip_h = mth + 12
+        chip x: x + w - 20 - chip_w, y: y + ((h - chip_h) / 2.0),
+             text: money_text, color: Style.get(:accent2)
+      end
+      { x: x, y: y, w: w, h: h }
+    end
+
+    # A darkening at the edges of the screen, so the interface sits on the
+    # picture instead of fighting it.
+    def vignette(options = {})
+      opts = options.dup
+      strength = opts.delete(:strength) || 110
+      band = opts.delete(:band) || 60
+      steps = opts.delete(:steps) || 6
+      grid = @console.args.grid
+      steps.times do |i|
+        a = ((strength * (i + 1)) / steps).to_i
+        inset = band - ((i * band) / steps)
+        draw.rect x: 0, y: 0, w: inset, h: grid.h, color: :black, alpha: a
+        draw.rect x: grid.w - inset, y: 0, w: inset, h: grid.h, color: :black, alpha: a
+        draw.rect x: 0, y: 0, w: grid.w, h: inset, color: :black, alpha: a
+        draw.rect x: 0, y: grid.h - inset, w: grid.w, h: inset, color: :black, alpha: a
+      end
+      nil
+    end
+
+    # A wash over a region that fades out to the right, so type stays
+    # legible over a bright background.
+    def scrim(options = {})
+      opts = options.dup
+      x = opts[:x] || 0
+      y = opts[:y] || 0
+      w = opts.delete(:w) || 200
+      h = opts.delete(:h) || 100
+      color = opts.delete(:color) || :black
+      alpha = opts.delete(:alpha) || 200
+      steps = opts.delete(:steps) || 24
+      steps.times do |i|
+        t = i.to_f / steps
+        a = (alpha * (1 - t)).to_i
+        draw.rect x: x + (w * t), y: y, w: (w / steps.to_f) + 1, h: h,
+                   color: color, alpha: a
+      end
+      nil
+    end
+
     # --- HUD --------------------------------------------------------------
 
     # The debug/status overlay. Toggle with :debug_toggle (F1).
@@ -425,18 +798,36 @@ module Console
         missing.first(5).each { |m| lines << "  #{m}" }
       end
 
-      pad = 8
-      line_h = 16
-      box_w = 320
-      box_h = (lines.size * line_h) + (pad * 2)
+      pad = 10
+      line_h = 14
+      header_h = 24
+      header = 'CONSOLE / DEBUG'
+      max_w = draw.tracked_width(header, -2, nil, nil, 2)
+      lines.each do |line|
+        lw = draw.measure(line, -3)[0]
+        max_w = lw if lw > max_w
+      end
+      box_w = max_w + (pad * 2)
+      cap_w = grid.w - 20
+      box_w = cap_w if box_w > cap_w
+      box_w = 140 if box_w < 140
+      box_h = (pad * 2) + header_h + (lines.size * line_h)
       bx = grid.w - box_w - 10
       by = grid.h - box_h - 10
-      draw.rect x: bx, y: by, w: box_w, h: box_h, color: :black, alpha: 180
+      r = { x: bx, y: by, w: box_w, h: box_h }
+      draw.panel r.merge(color: Style.get(:panel_d))
+      draw.tracked header, x: bx + pad, y: by + box_h - pad,
+                    anchor_y: 1.0, size_enum: -2, spacing: 2,
+                    color: Style.get(:accent)
+      sep_y = by + box_h - pad - header_h + 8
+      draw.line bx + pad, sep_y, bx + box_w - pad, sep_y,
+                Style.get(:border), 1
       lines.each_with_index do |line, i|
-        draw.text line, x: bx + pad, y: by + pad + (i * line_h),
+        ty = sep_y - 6 - (i * line_h)
+        draw.text line, x: bx + pad, y: ty, anchor_y: 1.0,
                   size_enum: -3, color: Style.get(:text)
       end
-      { rect: { x: bx, y: by, w: box_w, h: box_h }, lines: lines }
+      { rect: r, lines: lines }
     end
 
     # A centred modal card for title / pause / game-over screens.
@@ -448,6 +839,7 @@ module Console
       dim = opts.key?(:dim) ? opts.delete(:dim) : true
       color = opts.delete(:color) || Style.get(:panel)
       alpha = opts.delete(:alpha)
+      shadow = opts.key?(:shadow) ? opts.delete(:shadow) : Style.get(:shadow)
       if dim
         draw.rect x: 0, y: 0, w: grid.w, h: grid.h, color: :black,
                   alpha: opts.delete(:dim_alpha) || 170
@@ -455,6 +847,10 @@ module Console
       r = Geom.place(Geom.screen_rect(grid),
                      x: 0.5, y: 0.5, w: w, h: h,
                      anchor_x: 0.5, anchor_y: 0.5)
+      if shadow && alpha != 0
+        draw.rect x: r[:x] + 4, y: r[:y] - 6, w: r[:w], h: r[:h],
+                  color: :black, alpha: 90
+      end
       draw.panel r.merge(color: color, alpha: alpha)
       r
     end

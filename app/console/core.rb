@@ -175,11 +175,11 @@ module Console
     end
 
     # 4. gameplay + scene draw
+    draw_background
     if cart_uses_scenes?
       scenes.run true
     else
       cart.update if cart.respond_to?(:update)
-      draw_background
       cart.render if cart.respond_to?(:render)
     end
 

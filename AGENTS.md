@@ -39,7 +39,7 @@ binaries:
   (`core.rb` holds `Console::API`, `version.rb` the version).
 - `carts/<name>/` — one cart each, entry `app/main.rb`, defining a class named
   after the directory. A cart owns its `sprites/`, `sounds/`, `maps/`, `data/`.
-- `carts/selftest/` — the test suite and its fixtures.
+- `samples/selftest/` — the test suite and its fixtures.
 - `sprites/` — console starter art (fallback for carts without their own).
 - `bin/` — scripts; each has a POSIX `sh` version and a `.bat` twin.
 - `shots/`, `errors/`, `builds/`, `dragonstation.json` are git-ignored.
@@ -62,6 +62,11 @@ After changing the library, run `run-test` **and** `smoke`. Tests execute inside
 the real DragonRuby runtime, so there is no separate Ruby toolchain to install.
 On a headless Linux box wrap commands in `xvfb-run -a`.
 
+On Windows, `smoke.bat` currently leaves its `DRLOG` fallback unset. If the GUI
+engine produces empty redirected stdout, verify each cart's fresh
+`../logs/console.log` for its boot message and exceptions instead of trusting
+the script's success output alone.
+
 The `publish-*` and `update-library` scripts talk to packaging or a remote
 site; only run them (even `--dry-run`) when asked.
 
@@ -80,4 +85,4 @@ site; only run them (even `--dry-run`) when asked.
 - When editing a `bin/` script, update its sh/`.bat` twin to match.
 - When changing public API or behaviour, update `README.md` (and
   `assignments.md` if it references it), and add/adjust tests in
-  `carts/selftest/`.
+  `samples/selftest/`.

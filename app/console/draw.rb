@@ -163,6 +163,12 @@ module Console
       border_color = spec[:border_color]
       r = resolve spec
       emit_rect r, color, alpha
+      if r[:w] > 2 && r[:h] > 2
+        edge_alpha = alpha ? [alpha, 100].min : 100
+        emit_rect({ x: r[:x] + 1, y: r[:y] + r[:h] - 2,
+                    w: r[:w] - 2, h: 1 },
+                  Style.get(:edge), edge_alpha)
+      end
       emit_border r, border_color || Style.get(:border), alpha
       r
     end
@@ -327,6 +333,114 @@ module Console
       end
     end
 
+    # A filled triangle, for any diagonal shape.
+    #
+    #   draw.triangle [0, 0], [40, 0], [0, 40], :accent
+    #
+    # The three points are [x, y] pairs. There is no polygon primitive and
+    # no rounded one, so a diagonal edge is a triangle.
+    def triangle(a, b, c, color = :white, alpha = nil)
+      col = Palette.to_hash color, alpha
+      outputs.sprites << { x: a[0], y: a[1], x2: b[0], y2: b[1],
+                           x3: c[0], y3: c[1], path: :solid }.merge(col)
+      { x: a[0], y: a[1], w: b[0] - a[0], h: b[1] - a[1] }
+    end
+
+    # A vertical gradient, drawn as a stack of bands.
+    #
+    #   draw.vgradient({ x: 0, y: 0, w: 200, h: 100 }, :panel, :panel_d
+    #
+    # There is no gradient primitive, so this fakes one. `from` is the colour
+    # at the BOTTOM of the rect and `to` the colour at the top. The alpha
+    # comes from the spec.
+    def vgradient(spec = {}, from = :panel, to = :panel_d, steps = 16)
+      r = resolve spec
+      steps = 1 if steps < 1
+      h = r[:h].to_f / steps
+      steps.times do |i|
+        t = steps == 1 ? 1.0 : i.to_f / (steps - 1)
+        y = r[:y] + (i * h)
+        emit_rect({ x: r[:x], y: y, w: r[:w], h: h + 1 },
+                   mix(from, to, t), spec[:alpha])
+      end
+      r
+    end
+
+    # A horizontal gradient, drawn as a stack of bands.
+    #
+    #   draw.hgradient({ x: 0, y: 0, w: 200, h: 100 }, :black, :panel
+    #
+    # `from` is the colour at the LEFT of the rect and `to` the colour at
+    # the right. The alpha comes from the spec.
+    def hgradient(spec = {}, from = :black, to = :panel, steps = 16)
+      r = resolve spec
+      steps = 1 if steps < 1
+      w = r[:w].to_f / steps
+      steps.times do |i|
+        t = steps == 1 ? 1.0 : i.to_f / (steps - 1)
+        x = r[:x] + (i * w)
+        emit_rect({ x: x, y: r[:y], w: w + 1, h: r[:h] },
+                   mix(from, to, t), spec[:alpha])
+      end
+      r
+    end
+
+    # Letter-spaced text, drawn one glyph at a time.
+    #
+    #   draw.tracked 'STATUS', x: 24, y: 700, size_px: 14, spacing: 3
+    #
+    # Tracked caps read as furniture rather than as a list of strings, which
+    # is most of what separates a designed interface from a debug harness.
+    # Returns the rect the text occupies.
+    # The width a tracked string will occupy.
+    def tracked_width(str, size_enum = nil, size_px = nil, font = nil, spacing = 2)
+      width = 0
+      str.to_s.each_char do |ch|
+        width += measure(ch, size_enum, size_px, font)[0] + spacing
+      end
+      width -= spacing unless str.to_s.empty?
+      width
+    end
+
+    def tracked(str, spec = {})
+      opts = spec.dup
+      str = str.to_s
+      spacing = opts.delete(:spacing) || 2
+      size_enum = opts[:size_enum]
+      size_px = opts[:size_px]
+      font = opts[:font]
+      color = opts[:color] || Style.get(:text)
+      alpha = opts[:alpha]
+      ax = opts[:anchor_x] || 0.0
+      ay = opts[:anchor_y] || 0.0
+
+      width = 0
+      str.each_char do |ch|
+        width += measure(ch, size_enum, size_px, font)[0] + spacing
+      end
+      width -= spacing unless str.empty?
+      height = measure(str, size_enum, size_px, font)[1]
+
+      box = strip_color(opts).merge(w: width, h: height)
+      box.delete :anchor_x
+      box.delete :anchor_y
+      pt = resolve box
+      start = pt[:x] - (width * ax)
+      base = pt[:y] - (height * ay)
+
+      cursor = start
+      str.each_char do |ch|
+        label = { x: cursor, y: base, text: ch, anchor_x: 0.0, anchor_y: 0.0 }
+        label.merge!(Palette.to_hash(color, alpha))
+        label[:size_enum] = size_enum if size_enum
+        label[:size_px] = size_px if size_px
+        label[:font] = font if font
+        outputs.labels << label
+        cursor += measure(ch, size_enum, size_px, font)[0] + spacing
+      end
+      { x: start, y: base, w: width, h: height }
+    end
+
     # --- composites ------------------------------------------------------
 
     # A horizontal progress bar occupying `r`. Returns the fill width.
@@ -339,6 +453,10 @@ module Console
       fill_w = r[:w] * perc
       if fill_w > 0
         emit_rect({ x: r[:x], y: r[:y], w: fill_w, h: r[:h] }, fg, nil)
+        hi_h = r[:h] < 1 ? r[:h] : 1
+        emit_rect({ x: r[:x], y: r[:y] + r[:h] - hi_h,
+                    w: fill_w, h: hi_h },
+                  Style.get(:edge), 100)
       end
       emit_border r, Style.get(:border), nil if spec[:border]
       fill_w
@@ -414,6 +532,15 @@ module Console
                              h: r[:h] - (i * 2) }.merge(Palette.to_hash(color, alpha))
       end
       r
+    end
+
+    # Blend two colours. `t` is 0 for the first and 1 for the second.
+    def mix(a, b, t)
+      ca = Palette.to_hash a
+      cb = Palette.to_hash b
+      { r: ((ca[:r] * (1 - t)) + (cb[:r] * t)).to_i,
+        g: ((ca[:g] * (1 - t)) + (cb[:g] * t)).to_i,
+        b: ((ca[:b] * (1 - t)) + (cb[:b] * t)).to_i }
     end
 
     def strip_color(spec)
