@@ -1055,6 +1055,11 @@ module Console
       Console.net.match_forfeit options
     end
 
+    # Save the arena team: the three characters the player picked.
+    def net_save_team(options = {})
+      Console.net.save_team options
+    end
+
     # A request the contract does not name yet.
     def net_request(options = {})
       Console.net.request options

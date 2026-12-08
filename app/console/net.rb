@@ -467,6 +467,19 @@ module Console
       api_post "/matches/#{Http.url_encode(key)}/forfeit", body
     end
 
+    # Save the arena team: the three characters the player picked (P12).
+    #
+    # The grant endpoint (P5) hands out items but cannot name which three
+    # characters the player chose, so the roster has its own write.
+    def save_team(options = {})
+      characters = options[:characters]
+      raise 'net_save_team: characters is required' if characters.nil?
+      keys = []
+      characters.each { |key| keys << key.to_s }
+      body = { 'characters' => keys }
+      api_post '/players/me/team', body
+    end
+
     # A request the contract does not name, for an endpoint added later.
     def request(options = {})
       ensure_configured!

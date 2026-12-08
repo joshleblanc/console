@@ -2005,7 +2005,7 @@ class RuntimeSuite
 
   test 'version is exposed once and matches the version file' do
     assert_equal Console::Version::STRING, Console::VERSION
-    assert_equal '0.3.1', Console::Version::STRING
+    assert_equal '0.3.2', Console::Version::STRING
   end
 
   test 'screen tracks the live grid' do
@@ -4159,6 +4159,30 @@ class NetSuite
     assert_equal 'ember_mage', body['items'][0]['item_key']
     assert_equal 2, body['items'][0]['quantity']
     assert_equal 'quest_reward', body['reason']
+  end
+
+  test 'saving a team names the three characters, in order' do
+    net, stub = build_net
+    net.save_team characters: ['ember_mage', 'cinder_squire', 'ash_drake']
+    net.tick
+    assert_equal 'https://forge.test/api/games/ember_gacha/players/me/team',
+                 stub.last[:url]
+    body = Console::JSON.parse stub.last[:body]
+    assert_equal 3, body['characters'].size
+    assert_equal 'ember_mage', body['characters'][0]
+    assert_equal 'cinder_squire', body['characters'][1]
+    assert_equal 'ash_drake', body['characters'][2]
+  end
+
+  test 'saving a team without characters is a programmer error' do
+    net, stub = build_net
+    raised = false
+    begin
+      net.save_team
+    rescue
+      raised = true
+    end
+    assert raised
   end
 
   test 'the session answers the state without the network' do

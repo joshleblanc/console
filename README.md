@@ -1303,6 +1303,7 @@ net_match_create(mode: 'arena_ghost', opponent_type: 'stored_team', opponent_uid
 net_match_join(match: '9a3c...')
 net_match_move(match: '9a3c...', move: { action: 'attack' }, expected_state_version: 4)
 net_match_forfeit(match: '9a3c...', reason: 'player_quit')
+net_save_team(characters: ['ember_mage', 'cinder_squire', 'ash_drake'])
 ```
 
 And an escape hatch, for an endpoint the client does not know yet:
@@ -1323,6 +1324,11 @@ The client is careful about the things that bite:
 - **A 429 waits.** The client waits for `Retry-After` (converted to polls at
   60 fps, 300 polls when the header is missing) and retries once.
 - **A 4xx is never retried.** It is an answer, not a hiccup.
+- **A roster has its own write.** `net_grant` hands out items; it
+  cannot say *which* three characters a player picked for the arena, because
+  its shape is a list of item keys and quantities. `net_save_team` posts the
+  three keys to the team endpoint instead, and the server answers with the
+  roster it stored.
 - **A body says what it is.** A JSON post carries
   `Content-Type: application/json` and a form post carries
   `Content-Type: application/x-www-form-urlencoded`, unless the caller
