@@ -46,6 +46,9 @@ require 'app/console/map.rb'
 require 'app/console/body.rb'
 require 'app/console/testing.rb'
 require 'app/console/cart_loader.rb'
+require 'app/console/json.rb'
+require 'app/console/http.rb'
+require 'app/console/net.rb'
 require 'app/console/core.rb'
 
 module Main

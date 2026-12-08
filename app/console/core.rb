@@ -16,6 +16,8 @@
 #
 # Frame order is fixed and worth knowing:
 #
+#   0. network poll            so a response that lands this frame is usable
+#                              in this frame's scene update (Console::Net.tick)
 #   1. input snapshot          so a whole frame sees one consistent input state
 #   2. timers / tickers / tweens, particles
 #   3. animations advance, attached bodies move, a following camera tracks
@@ -148,6 +150,14 @@ module Console
 
     tick_count = Kernel.tick_count
 
+    # 0. network poll
+    #
+    # The backend client is polled first, so a response that lands this
+    # frame is visible to this frame's scene update. This is a deliberate
+    # change to the documented frame order: the poll is new, and it sits
+    # before the input snapshot rather than after it.
+    Console::Net.tick
+
     # 1. input snapshot
     input.refresh
 
@@ -201,6 +211,12 @@ module Console
   end
 
   # --- helpers used by the API mixin ------------------------------------
+
+  # The shared backend client. It is created on first use, so a cart that
+  # never talks to the backend never opens a file or starts a request.
+  def self.net
+    Console::Net.instance
+  end
 
   # Top-of-screen layout helpers, also reachable as bare calls in a cart.
   def self.strip(top_y, h, width = nil)
@@ -850,6 +866,203 @@ module Console
 
     def chance(probability = 0.5)
       rand < probability
+    end
+
+    # --- backend client ---------------------------------------------------
+    #
+    # The Forge backend client. Every method answers a Console::Http::Op:
+    # nothing blocks, and a failed request is a failed Op rather than an
+    # exception. See README.md ("Talking to a backend") for the full story.
+
+    # The shared client, for a cart that wants to drive it directly.
+    def net
+      Console.net
+    end
+
+    # Configure the client:
+    #
+    #   net_config base_url: 'https://forge.jleb.dev', game_key: 'ember_gacha'
+    #
+    # base_url is the origin of the API, without /api. On a web build it has
+    # to be the origin the game was served from: the engine blocks
+    # cross-origin requests outright.
+    def net_config(options = {})
+      Console.net.configure options
+    end
+
+    # The current session, without touching the network.
+    def net_session
+      Console.net.session
+    end
+
+    # Register or resume a guest player.
+    def net_sign_in_guest(options = {})
+      Console.net.sign_in_guest options
+    end
+
+    # Sign in with a Forge account.
+    def net_sign_in_account(options = {})
+      Console.net.sign_in_account options
+    end
+
+    # Mint a play token from the website session cookie (web builds).
+    def net_sign_in_web(options = {})
+      Console.net.sign_in_web options
+    end
+
+    # Claim the guest player on this device into the account player.
+    def net_link_account(options = {})
+      Console.net.link_account options
+    end
+
+    # Revoke the current token and forget it locally.
+    def net_sign_out
+      Console.net.sign_out
+    end
+
+    # Re-mint a token with whatever credential is stored.
+    def net_refresh_session(options = {})
+      Console.net.refresh_session options
+    end
+
+    # The player, with currencies, progressions and counts.
+    def net_me(options = {})
+      Console.net.me options
+    end
+
+    # One of the catalogue lists.
+    def net_catalog(options = {})
+      Console.net.catalog options
+    end
+
+    # One drop table, with its entries and their weights.
+    def net_drop_table(options = {})
+      Console.net.drop_table options
+    end
+
+    # What the player owns.
+    def net_inventory(options = {})
+      Console.net.inventory options
+    end
+
+    # Every currency balance.
+    def net_currencies(options = {})
+      Console.net.currencies options
+    end
+
+    # One currency balance.
+    def net_currency(options = {})
+      Console.net.currency options
+    end
+
+    # The player's quests.
+    def net_quests(options = {})
+      Console.net.quests options
+    end
+
+    # The player's achievements.
+    def net_achievements(options = {})
+      Console.net.achievements options
+    end
+
+    # A leaderboard.
+    def net_leaderboard(options = {})
+      Console.net.leaderboard options
+    end
+
+    # The player's own entry on a leaderboard.
+    def net_leaderboard_me(options = {})
+      Console.net.leaderboard_me options
+    end
+
+    # The player's matches.
+    def net_matches(options = {})
+      Console.net.matches options
+    end
+
+    # One match.
+    def net_match(options = {})
+      Console.net.match options
+    end
+
+    # A pull. The server draws.
+    def net_pull(options = {})
+      Console.net.pull options
+    end
+
+    # Grant items.
+    def net_grant(options = {})
+      Console.net.grant options
+    end
+
+    # Remove items.
+    def net_consume(options = {})
+      Console.net.consume options
+    end
+
+    # Spend currency (a negative quantity).
+    def net_spend_currency(options = {})
+      Console.net.spend_currency options
+    end
+
+    # Earn currency (a positive quantity).
+    def net_earn_currency(options = {})
+      Console.net.earn_currency options
+    end
+
+    # Report progress on a client-reported quest.
+    def net_quest_progress(options = {})
+      Console.net.quest_progress options
+    end
+
+    # Unlock a client-verifiable achievement.
+    def net_unlock_achievement(options = {})
+      Console.net.unlock_achievement options
+    end
+
+    # Start a scoreable run.
+    def net_run_start(options = {})
+      Console.net.run_start options
+    end
+
+    # Finish a run and submit its score.
+    def net_run_finish(options = {})
+      Console.net.run_finish options
+    end
+
+    # Submit a score without a run.
+    def net_submit_score(options = {})
+      Console.net.submit_score options
+    end
+
+    # Create a match.
+    def net_match_create(options = {})
+      Console.net.match_create options
+    end
+
+    # Take an open match.
+    def net_match_join(options = {})
+      Console.net.match_join options
+    end
+
+    # Submit a move.
+    def net_match_move(options = {})
+      Console.net.match_move options
+    end
+
+    # Give up a match.
+    def net_match_forfeit(options = {})
+      Console.net.match_forfeit options
+    end
+
+    # A request the contract does not name yet.
+    def net_request(options = {})
+      Console.net.request options
+    end
+
+    # Poll the client by hand, for a cart that turned auto_poll off.
+    def net_poll
+      Console.net.tick
     end
   end
 end

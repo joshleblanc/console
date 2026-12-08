@@ -2005,7 +2005,7 @@ class RuntimeSuite
 
   test 'version is exposed once and matches the version file' do
     assert_equal Console::Version::STRING, Console::VERSION
-    assert_equal '0.2.0', Console::Version::STRING
+    assert_equal '0.3.0', Console::Version::STRING
   end
 
   test 'screen tracks the live grid' do
@@ -3577,6 +3577,555 @@ class BodySuite
     ensure
       created.each { |e| Console.entities.despawn e }
       Console.entities.world_solids = saved
+    end
+  end
+end
+
+# ---------------------------------------------------------------------------
+# The backend client.
+#
+# JSON generation, the polling transport and the game-facing surface.
+#
+# The transport is a stub, so nothing here touches the network: the test
+# completes a request by hand, exactly the way DragonRuby would.
+# ---------------------------------------------------------------------------
+
+# A transport that records the request and hands back a handle the test
+# completes by hand.
+class StubTransport
+  attr_reader :requests
+
+  def initialize
+    @requests = []
+  end
+
+  def get(url, headers)
+    record :get, url, headers, nil
+  end
+
+  def post_json(url, headers, body)
+    record :post_json, url, headers, body
+  end
+
+  def post_form(url, headers, fields)
+    record :post_form, url, headers, fields
+  end
+
+  def record(method, url, headers, body)
+    handle = { complete: false, http_response_code: 0,
+               response_data: '', response_headers: {} }
+    @requests << { method: method, url: url, headers: headers,
+                   body: body, handle: handle }
+    handle
+  end
+
+  def last
+    @requests.last
+  end
+
+  def count
+    @requests.size
+  end
+
+  # Answer a recorded request.
+  def respond(index, code, body, headers = {})
+    request = @requests[index]
+    request[:handle][:complete] = true
+    request[:handle][:http_response_code] = code
+    request[:handle][:response_data] = body
+    request[:handle][:response_headers] = headers
+    request
+  end
+
+  # Answer the most recent request.
+  def respond_last(code, body, headers = {})
+    respond @requests.size - 1, code, body, headers
+  end
+end
+
+# A file backend that keeps the session file in a hash.
+class StubFiles
+  attr_reader :files
+
+  def initialize
+    @files = {}
+  end
+
+  def read(path)
+    @files[path]
+  end
+
+  def write(path, text)
+    @files[path] = text
+    true
+  end
+end
+
+class JSONSuite
+  include Console::Test
+
+  test 'generates an object' do
+    assert_equal '{"a":1}', Console::JSON.generate({ 'a' => 1 })
+  end
+
+  test 'stringifies symbol keys' do
+    assert_equal '{"a":1}', Console::JSON.generate({ a: 1 })
+  end
+
+  test 'generates nested hashes and arrays' do
+    out = Console::JSON.generate({ 'a' => [1, { 'b' => 'c' }] })
+    assert_equal '{"a":[1,{"b":"c"}]}', out
+  end
+
+  test 'generates the scalars' do
+    assert_equal 'true', Console::JSON.generate(true)
+    assert_equal 'false', Console::JSON.generate(false)
+    assert_equal 'null', Console::JSON.generate(nil)
+    assert_equal '12', Console::JSON.generate(12)
+    assert_equal '3.5', Console::JSON.generate(3.5)
+  end
+
+  test 'generates an empty object and an empty list' do
+    assert_equal '{}', Console::JSON.generate({})
+    assert_equal '[]', Console::JSON.generate([])
+  end
+
+  test 'escapes quotes, backslashes and control characters' do
+    assert_equal '"say \"hi\""', Console::JSON.generate('say "hi"')
+    assert_equal '"a\\\\b"', Console::JSON.generate('a\\b')
+    assert_equal '"a\nb"', Console::JSON.generate("a\nb")
+    assert_equal '"a\tb"', Console::JSON.generate("a\tb")
+    assert_equal '"\u0001"', Console::JSON.generate("\x01")
+  end
+
+  test 'keeps a multi-byte character intact' do
+    text = "caf\u00e9"
+    out = Console::JSON.generate text
+    assert_equal "\"caf\u00e9\"", out
+    assert_equal 7, out.bytesize
+    assert_equal text, Console::JSON.parse(out)
+  end
+
+  test 'parses a document' do
+    data = Console::JSON.parse '{"a":1,"b":[2,3]}'
+    assert_equal 1, data['a']
+    assert_equal 2, data['b'][0]
+  end
+
+  test 'answers nil for a malformed document' do
+    assert_nil Console::JSON.parse('{bad')
+    assert_nil Console::JSON.parse('')
+    assert_nil Console::JSON.parse(nil)
+  end
+end
+
+class HttpSuite
+  include Console::Test
+
+  # Start the request, answer it, and let the client read the answer.
+  def answer(http, stub, code, body, headers = {})
+    http.tick
+    stub.respond_last code, body, headers
+    http.tick
+  end
+
+  test 'builds the header array DragonRuby wants' do
+    headers = Console::Http.build_headers({ 'Accept' => 'application/json' })
+    assert_equal 1, headers.size
+    assert_equal 'Accept: application/json', headers[0]
+  end
+
+  test 'finds a header by name, whatever its case' do
+    headers = Console::Http.build_headers({ 'Content-Type' => 'application/json' })
+    assert_equal 'application/json', Console::Http.header_value(headers, 'content-type')
+    assert_nil Console::Http.header_value(headers, 'Accept')
+  end
+
+  test 'an op starts pending and succeeds when the answer lands' do
+    stub = StubTransport.new
+    http = Console::Http.new transport: stub
+    op = http.get 'https://forge.test/api/games/x/items'
+    assert op.pending?
+    refute op.complete?
+    answer http, stub, 200, '{"items":[]}'
+    assert op.complete?
+    assert op.succeeded?
+    refute op.failed?
+    assert_equal 200, op.status
+    assert_equal 0, op.json['items'].size
+  end
+
+  test 'a 4xx fails with the error the server sent' do
+    stub = StubTransport.new
+    http = Console::Http.new transport: stub
+    op = http.post_json 'https://forge.test/x', body: '{"a":1}'
+    answer http, stub, 422,
+           '{"error":{"code":"insufficient_funds","message":"no shards","details":{"currency_key":"shards"}}}'
+    assert op.failed?
+    assert_equal 'insufficient_funds', op.error['code']
+    assert_equal 'no shards', op.error['message']
+    assert_equal 'shards', op.error['details']['currency_key']
+  end
+
+  test 'a 4xx is never retried' do
+    stub = StubTransport.new
+    http = Console::Http.new transport: stub
+    op = http.get 'https://forge.test/x'
+    answer http, stub, 404, '{"error":{"code":"resource_not_found","message":"gone"}}'
+    assert op.failed?
+    assert_equal 1, stub.count
+  end
+
+  test 'an empty body fails with empty_response' do
+    stub = StubTransport.new
+    http = Console::Http.new transport: stub
+    op = http.get 'https://forge.test/x'
+    answer http, stub, 200, ''
+    assert op.failed?
+    assert_equal 'empty_response', op.error['code']
+  end
+
+  test 'a request that never answers times out' do
+    stub = StubTransport.new
+    http = Console::Http.new transport: stub, timeout_polls: 5
+    op = http.get 'https://forge.test/x'
+    30.times { http.tick }
+    assert op.failed?
+    assert_equal 'timeout', op.error['code']
+  end
+
+  test 'a 5xx is retried after the first backoff' do
+    stub = StubTransport.new
+    http = Console::Http.new transport: stub
+    op = http.post_json 'https://forge.test/x', body: '{}'
+    answer http, stub, 500, '{"error":{"code":"boom","message":"boom"}}'
+    assert op.pending?, 'a 5xx is retried, not failed'
+    assert_equal 30, op.backoff_polls
+    assert_equal 1, stub.count
+    40.times { http.tick }
+    assert_equal 2, stub.count, 'the request is tried again'
+  end
+
+  test 'a retry reuses the idempotency key' do
+    stub = StubTransport.new
+    http = Console::Http.new transport: stub
+    op = http.post_json 'https://forge.test/x', body: '{"a":1}'
+    http.tick
+    first_key = Console::Http.header_value stub.last[:headers], 'Idempotency-Key'
+    assert_not_nil first_key
+    answer http, stub, 500, '{}'
+    40.times { http.tick }
+    assert_equal 2, stub.count
+    second_key = Console::Http.header_value stub.last[:headers], 'Idempotency-Key'
+    assert_equal first_key, second_key, 'a retry is the same operation'
+    assert_equal first_key, op.idempotency_key
+  end
+
+  test 'a 429 waits for Retry-After and is retried once' do
+    stub = StubTransport.new
+    http = Console::Http.new transport: stub
+    op = http.get 'https://forge.test/x'
+    answer http, stub, 429, '{"error":{"code":"rate_limited","message":"slow down"}}',
+           { 'Retry-After' => '2' }
+    assert op.pending?
+    assert_equal 120, op.backoff_polls,
+                 'Retry-After is in seconds, the wait is in polls'
+    130.times { http.tick }
+    assert_equal 2, stub.count
+    stub.respond_last 429, '{"error":{"code":"rate_limited","message":"slow down"}}'
+    http.tick
+    assert op.failed?, 'a 429 is retried once, not for ever'
+    assert_equal 'rate_limited', op.error['code']
+  end
+
+  test 'a transport failure is retried and then fails' do
+    stub = StubTransport.new
+    http = Console::Http.new transport: stub
+    op = http.get 'https://forge.test/x'
+    500.times do
+      http.tick
+      break if op.complete?
+      last = stub.last
+      stub.respond_last(0, '') if last && !last[:handle][:complete]
+    end
+    assert op.failed?
+    assert_equal 'transport_error', op.error['code']
+    assert_equal 4, stub.count,
+                 'tried once, then retried three times'
+  end
+
+  test 'the callback fires once, on the frame the answer lands' do
+    stub = StubTransport.new
+    http = Console::Http.new transport: stub
+    op = http.get 'https://forge.test/x'
+    fired = []
+    op.on_complete { |result| fired << result.status }
+    assert_equal 0, fired.size
+    answer http, stub, 200, '{"ok":true}'
+    assert_equal [200], fired
+    http.tick
+    assert_equal [200], fired, 'the callback does not fire twice'
+  end
+
+  test 'a callback registered late fires straight away' do
+    stub = StubTransport.new
+    http = Console::Http.new transport: stub
+    op = http.get 'https://forge.test/x'
+    answer http, stub, 200, '{"ok":true}'
+    fired = []
+    op.on_complete { |result| fired << result.status }
+    assert_equal [200], fired
+  end
+
+  test 'redacts the authorization header' do
+    headers = Console::Http.build_headers({ 'Authorization' => 'Bearer fgs_secret',
+                                            'Accept' => 'application/json' })
+    redacted = Console::Http.redact_headers headers
+    assert_equal 'Authorization: [redacted]', redacted[0]
+    assert_equal 'Accept: application/json', redacted[1]
+  end
+
+  test 'redacts a secret out of a line' do
+    out = Console::Http.redact 'token fgs_abc123 here', ['fgs_abc123']
+    assert_equal 'token [redacted] here', out
+  end
+
+  test 'percent-encodes a query value' do
+    assert_equal 'a%20b', Console::Http.url_encode('a b')
+    assert_equal 'a-b_c.d~e', Console::Http.url_encode('a-b_c.d~e')
+    assert_equal '%2F', Console::Http.url_encode('/')
+  end
+end
+
+class NetSuite
+  include Console::Test
+
+  # A client, a stub transport, a stub file backend and the log lines the
+  # client wrote.
+  def build_net
+    stub = StubTransport.new
+    files = StubFiles.new
+    lines = []
+    net = Console::Net.new transport: stub,
+                           files: files,
+                           logger: lambda { |line| lines << line }
+    net.configure base_url: 'https://forge.test',
+                  game_key: 'ember_gacha',
+                  storage_path: 'forge/test.json'
+    [net, stub, files, lines]
+  end
+
+  # Start the request, answer it, and let the client read the answer.
+  def answer(net, stub, code, body, headers = {})
+    net.tick
+    stub.respond_last code, body, headers
+    net.tick
+  end
+
+  test 'builds the url of an endpoint' do
+    net, stub = build_net
+    net.me
+    net.tick
+    assert_equal 'https://forge.test/api/games/ember_gacha/players/me',
+                 stub.last[:url]
+  end
+
+  test 'passes the cursor and the limit' do
+    net, stub = build_net
+    net.inventory cursor: 'abc', limit: 10
+    net.tick
+    assert_equal 'https://forge.test/api/games/ember_gacha/players/me/inventory?cursor=abc&limit=10',
+                 stub.last[:url]
+  end
+
+  test 'the catalog picks the right path' do
+    net, stub = build_net
+    net.catalog kind: 'drop_tables'
+    net.tick
+    assert_equal 'https://forge.test/api/games/ember_gacha/drop_tables',
+                 stub.last[:url]
+  end
+
+  test 'a leaderboard is read with its rank window' do
+    net, stub = build_net
+    net.leaderboard board: 'roster_power', limit: 25, after: 0, scope: 'global'
+    net.tick
+    assert_equal 'https://forge.test/api/games/ember_gacha/leaderboards/roster_power/entries?limit=25&after=0&scope=global',
+                 stub.last[:url]
+  end
+
+  test 'the guest sign-in stores the session' do
+    net, stub, files = build_net
+    net.sign_in_guest display_name: 'Ember'
+    answer net, stub, 201,
+           '{"session":{"token":"fgs_test","expires_at":"2099-01-01T00:00:00Z"},"player":{"public_uid":"K3F9","display_name":"Ember","kind":"guest"},"device_secret":"sec_abc"}'
+    assert_equal 'fgs_test', net.token
+    assert_equal 'sec_abc', net.device_secret
+    assert_equal 'K3F9', net.player_uid
+    stored = Console::JSON.parse files.files['forge/test.json']
+    assert_equal 'fgs_test', stored['token']
+    assert_equal 'sec_abc', stored['device_secret']
+    assert_equal 'ember_gacha', stored['game_key']
+  end
+
+  test 'a second client reads the stored session back' do
+    net, stub, files = build_net
+    net.sign_in_guest display_name: 'Ember'
+    answer net, stub, 201,
+           '{"session":{"token":"fgs_test","expires_at":"2099-01-01T00:00:00Z"},"player":{"public_uid":"K3F9","kind":"guest"},"device_secret":"sec_abc"}'
+    again = Console::Net.new transport: StubTransport.new, files: files, logger: nil
+    again.configure base_url: 'https://forge.test',
+                    game_key: 'ember_gacha',
+                    storage_path: 'forge/test.json'
+    assert_equal 'fgs_test', again.token
+    assert_equal 'K3F9', again.player_uid
+  end
+
+  test 'a torn session file is no session' do
+    net, stub, files = build_net
+    files.files['forge/test.json'] = '{"token": "fgs_bro'
+    torn = Console::Net.new transport: StubTransport.new, files: files, logger: nil
+    torn.configure base_url: 'https://forge.test',
+                   game_key: 'ember_gacha',
+                   storage_path: 'forge/test.json'
+    assert_nil torn.token
+    assert_equal 'none', torn.session_state['state']
+  end
+
+  test 'an expired token is no session' do
+    net, stub, files = build_net
+    files.files['forge/test.json'] = Console::JSON.generate(
+      'version' => 1,
+      'game_key' => 'ember_gacha',
+      'token' => 'fgs_old',
+      'token_expires_at' => '2000-01-01T00:00:00Z'
+    )
+    stale = Console::Net.new transport: StubTransport.new, files: files, logger: nil
+    stale.configure base_url: 'https://forge.test',
+                    game_key: 'ember_gacha',
+                    storage_path: 'forge/test.json'
+    assert_nil stale.token
+  end
+
+  test 'sends the authorization header once signed in' do
+    net, stub = build_net
+    net.me
+    net.tick
+    assert_nil Console::Http.header_value(stub.last[:headers], 'Authorization')
+    net.sign_in_guest display_name: 'Ember'
+    answer net, stub, 201,
+           '{"session":{"token":"fgs_test","expires_at":"2099-01-01T00:00:00Z"},"player":{"public_uid":"K3F9","kind":"guest"}}'
+    net.me
+    net.tick
+    assert_equal 'Bearer fgs_test',
+                 Console::Http.header_value(stub.last[:headers], 'Authorization')
+  end
+
+  test 'maps the error code the server sent' do
+    net, stub = build_net
+    op = net.pull drop_table: 'standard_summon', count: 10
+    answer net, stub, 422,
+           '{"error":{"code":"insufficient_funds","message":"shards: need 100, have 40","details":{"currency_key":"shards","required":100,"balance":40}}}'
+    assert op.failed?
+    assert_equal 'insufficient_funds', op.error['code']
+    assert_equal 'shards: need 100, have 40', op.error['message']
+    assert_equal 100, op.error['details']['required']
+  end
+
+  test 'an unknown error code is still a failure, not a crash' do
+    net, stub = build_net
+    op = net.me
+    answer net, stub, 422, '{"error":{"code":"something_new","message":"who knows"}}'
+    assert op.failed?
+    assert_equal 'something_new', op.error['code']
+  end
+
+  test 'never logs the token or the device secret' do
+    net, stub, files, lines = build_net
+    net.sign_in_guest display_name: 'Ember'
+    answer net, stub, 201,
+           '{"session":{"token":"fgs_supersecret","expires_at":"2099-01-01T00:00:00Z"},"player":{"public_uid":"K3F9","kind":"guest"},"device_secret":"sec_supersecret"}'
+    net.me
+    net.tick
+    stub.respond_last 200, '{"player":{}}'
+    net.tick
+    assert lines.size > 0
+    lines.each do |line|
+      refute_includes line, 'fgs_supersecret'
+      refute_includes line, 'sec_supersecret'
+    end
+  end
+
+  test 'the pull carries the drop table and the count' do
+    net, stub = build_net
+    net.pull drop_table: 'standard_summon', count: 10
+    net.tick
+    assert_equal 'https://forge.test/api/games/ember_gacha/players/me/pulls',
+                 stub.last[:url]
+    body = Console::JSON.parse stub.last[:body]
+    assert_equal 'standard_summon', body['drop_table_key']
+    assert_equal 10, body['count']
+  end
+
+  test 'a mutating call carries an idempotency key, a read does not' do
+    net, stub = build_net
+    net.pull drop_table: 'standard_summon'
+    net.tick
+    assert_not_nil Console::Http.header_value(stub.last[:headers], 'Idempotency-Key')
+    net.me
+    net.tick
+    assert_nil Console::Http.header_value(stub.last[:headers], 'Idempotency-Key')
+  end
+
+  test 'a currency transaction is signed' do
+    net, stub = build_net
+    net.spend_currency currency: 'shards', quantity: 100, reason: 'pull'
+    net.tick
+    body = Console::JSON.parse stub.last[:body]
+    assert_equal(-100, body['quantity'])
+    net.earn_currency currency: 'shards', quantity: 50
+    net.tick
+    body = Console::JSON.parse stub.last[:body]
+    assert_equal 50, body['quantity']
+  end
+
+  test 'a match move carries the expected state version' do
+    net, stub = build_net
+    net.match_move match: '9a3c',
+                   move: { 'action' => 'attack', 'unit_index' => 0 },
+                   expected_state_version: 4
+    net.tick
+    body = Console::JSON.parse stub.last[:body]
+    assert_equal 4, body['expected_state_version']
+    assert_equal 'attack', body['move']['action']
+  end
+
+  test 'grants take items as pairs' do
+    net, stub = build_net
+    net.grant items: [['ember_mage', 2]], reason: 'quest_reward'
+    net.tick
+    body = Console::JSON.parse stub.last[:body]
+    assert_equal 'ember_mage', body['items'][0]['item_key']
+    assert_equal 2, body['items'][0]['quantity']
+    assert_equal 'quest_reward', body['reason']
+  end
+
+  test 'the session answers the state without the network' do
+    net, stub = build_net
+    assert_equal 'none', net.session_state['state']
+    net.sign_in_guest display_name: 'Ember'
+    answer net, stub, 201,
+           '{"session":{"token":"fgs_test","expires_at":"2099-01-01T00:00:00Z"},"player":{"public_uid":"K3F9","kind":"guest"}}'
+    assert_equal 'guest', net.session_state['state']
+    op = net.session
+    assert op.succeeded?
+    assert_equal 'guest', op.json['state']
+  end
+
+  test 'a missing configuration raises, so the mistake is obvious' do
+    net = Console::Net.new transport: StubTransport.new, logger: nil
+    assert_raises do
+      net.me
     end
   end
 end
