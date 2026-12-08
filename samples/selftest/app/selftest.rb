@@ -2005,7 +2005,7 @@ class RuntimeSuite
 
   test 'version is exposed once and matches the version file' do
     assert_equal Console::Version::STRING, Console::VERSION
-    assert_equal '0.3.0', Console::Version::STRING
+    assert_equal '0.3.1', Console::Version::STRING
   end
 
   test 'screen tracks the live grid' do
@@ -3741,6 +3741,47 @@ class HttpSuite
     assert_nil Console::Http.header_value(headers, 'Accept')
   end
 
+  # A body the server cannot identify is a body the server never reads:
+  # it answers "device_id is required" for a request that carried one. The
+  # content type is what tells it how to read the body, so the transport
+  # always sends one.
+  test 'a json post says it is json' do
+    stub = StubTransport.new
+    http = Console::Http.new transport: stub
+    http.post_json 'https://forge.test/x', body: '{"a":1}'
+    http.tick
+    assert_equal 'application/json',
+                 Console::Http.header_value(stub.last[:headers], 'Content-Type')
+  end
+
+  test 'a form post says it is a form' do
+    stub = StubTransport.new
+    http = Console::Http.new transport: stub
+    http.post_form 'https://forge.test/x', body: { 'a' => '1' }
+    http.tick
+    assert_equal 'application/x-www-form-urlencoded',
+                 Console::Http.header_value(stub.last[:headers], 'Content-Type')
+  end
+
+  test 'a read says nothing about a body' do
+    stub = StubTransport.new
+    http = Console::Http.new transport: stub
+    http.get 'https://forge.test/x'
+    http.tick
+    assert_nil Console::Http.header_value(stub.last[:headers], 'Content-Type')
+  end
+
+  test 'a caller that sets the content type keeps it' do
+    stub = StubTransport.new
+    http = Console::Http.new transport: stub
+    http.post_json 'https://forge.test/x',
+                   headers: { 'Content-Type' => 'application/vnd.forge+json' },
+                   body: '{"a":1}'
+    http.tick
+    assert_equal 'application/vnd.forge+json',
+                 Console::Http.header_value(stub.last[:headers], 'Content-Type')
+  end
+
   test 'an op starts pending and succeeds when the answer lands' do
     stub = StubTransport.new
     http = Console::Http.new transport: stub
@@ -4054,6 +4095,16 @@ class NetSuite
       refute_includes line, 'fgs_supersecret'
       refute_includes line, 'sec_supersecret'
     end
+  end
+
+  # The endpoint the backend rejects hardest without one: a guest
+  # sign-in whose body it cannot read comes back as "device_id is required".
+  test 'a signed request carries the content type' do
+    net, stub = build_net
+    net.sign_in_guest display_name: 'Ember'
+    net.tick
+    assert_equal 'application/json',
+                 Console::Http.header_value(stub.last[:headers], 'Content-Type')
   end
 
   test 'the pull carries the drop table and the count' do

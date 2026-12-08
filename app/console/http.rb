@@ -402,6 +402,7 @@ module Console
          Http.header_value(headers, 'Idempotency-Key').nil?
         headers += ["Idempotency-Key: #{key}"]
       end
+      headers = Http.add_content_type headers, method
       transport = @transport
       starter = lambda do
         case method
@@ -447,6 +448,28 @@ module Console
         headers.each { |key, value| out << "#{key}: #{value}" }
       end
       out
+    end
+
+    # The content type a request carries, by the kind of body it has.
+    #
+    # A JSON body has to say it is JSON: a server that cannot tell what a body
+    # is cannot parse it, and answers 400 "device_id is required" for a body it
+    # never read. A form body says so instead, and a request without a body
+    # says nothing at all.
+    def self.content_type_for(method)
+      case method
+      when :post_json then 'application/json'
+      when :post_form then 'application/x-www-form-urlencoded'
+      else nil
+      end
+    end
+
+    # Add the content type a request needs, unless the caller set one.
+    def self.add_content_type(headers, method)
+      type = content_type_for method
+      return headers if type.nil?
+      return headers unless header_value(headers, 'Content-Type').nil?
+      headers + ["Content-Type: #{type}"]
     end
 
     # The value of a header, by name, case-insensitively.

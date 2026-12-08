@@ -1323,6 +1323,11 @@ The client is careful about the things that bite:
 - **A 429 waits.** The client waits for `Retry-After` (converted to polls at
   60 fps, 300 polls when the header is missing) and retries once.
 - **A 4xx is never retried.** It is an answer, not a hiccup.
+- **A body says what it is.** A JSON post carries
+  `Content-Type: application/json` and a form post carries
+  `Content-Type: application/x-www-form-urlencoded`, unless the caller
+  set the content type itself. A server that cannot tell what a body is
+  cannot parse it, and answers 400 for a field the request did carry.
 - **The token never reaches a log line.** The `Authorization` header and the
   device secret are redacted from anything the client prints.
 
