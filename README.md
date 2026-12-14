@@ -53,6 +53,7 @@ cd console
 
 ./bin/run-test             # run the self test (exits non-zero on failure)
 ./bin/smoke                # boot every cart headlessly and report failures
+./bin/look hello           # screenshot every scene, then print the style checklist
 ```
 
 A cart is a **path to a cart directory**, and the gallery is read from two
@@ -114,6 +115,8 @@ game without playing through the front door:
 | `--hud` | start with the debug overlay on |
 | `--ticks <n>` | quit after n frames (headless smoke runs) |
 | `--shot <path>` | write a PNG of the last frames, then quit |
+| `--look <dir>` | screenshot every scene into `<dir>`, then quit (`bin/look`) |
+| `--look-dwell <n>` | frames each scene gets to settle before capture (45) |
 
 `--list` covers the gallery — `carts/` and `samples/`; a cart kept elsewhere is
 still reachable by path, it just is not what the listing shows.
@@ -450,11 +453,13 @@ console/
 │   │   ├── scene.rb         scene stack and transitions
 │   │   ├── entity.rb        the entity store
 │   │   ├── ui.rb            widgets
-│   │   ├── palette.rb       colors and style defaults
+│   │   ├── palette.rb       named colors
+│   │   ├── style.rb         visual tokens, type scale, themes (Console::Style)
 │   │   ├── str.rb           string helpers (mruby has no Regexp)
 │   │   ├── map.rb           LDTK level loading
 │   │   ├── body.rb          kinematic platformer body
 │   │   ├── testing.rb       the self-test harness
+│   │   ├── look.rb          screenshots every scene (--look, bin/look)
 │   │   └── version.rb       the console's version string
 ├── carts/                   your gallery: one directory per cart of yours
 │   └── .keep/                the only part of it this repository tracks
@@ -472,14 +477,18 @@ console/
 │   ├── run                  boot a cart
 │   ├── run-test             the self test
 │   ├── smoke                boot every cart headlessly
+│   ├── look                 capture every scene + print the style checklist
 │   ├── new-cart             scaffold a new cart
 │   ├── publish-cart         package exactly one cart for desktop
 │   ├── publish-site         send a cart to a Dragonstation site
 │   ├── publish-console      release a new console version (admin)
 │   └── update-library       refresh the library from one
-├── shots/                   screenshots written by --shot
+├── shots/                   screenshots written by --shot and bin/look
 ├── errors/                  the last crash's output, and what to do about it
-└── metadata/game_metadata.txt
+├── metadata/game_metadata.txt
+├── CART_STYLE.md            the visual rules a cart has to pass
+├── font.ttf                 the proportional face (tiny.ttf is the mono one)
+└── README.md
 ```
 
 ---
@@ -652,7 +661,8 @@ Overlays stack: each scene is updated and drawn bottom to top, and
 draw.rect   x: 0, y: 0, w: 100, h: 50, color: :accent
 draw.border x: 0, y: 0, w: 100, h: 50, color: :muted
 draw.panel  x: 0, y: 0, w: 100, h: 50, title: 'STATS'
-draw.text   'hello', x: 0, y: 0, size_px: 20, color: :text
+draw.text   'hello', x: 0, y: 0, role: :body, color: :text
+draw.panel  x: 24, y: 24, w: 320, h: 200, radius: 6, elevation: :mid
 draw.sprite path: :hero, x: 0, y: 0, w: 32, h: 32
 draw.line   0, 0, 100, 100, :white, 2
 draw.grid   x: 0, y: 0, w: 200, h: 100, cols: 8, rows: 4
@@ -663,11 +673,13 @@ draw.vgradient { x: 0, y: 0, w: 200, h: 100 }, :panel, :panel_d
 draw.hgradient { x: 0, y: 0, w: 200, h: 100 }, :black, :panel
 ```
 
-**There is no gradient, no rounded rectangle and no polygon.** A gradient is
-a stack of bands (`vgradient`, `hgradient`), a diagonal edge is a solid
-triangle (`triangle`), and a rounded corner has to be faked with steps.
-`tracked` draws one glyph at a time, which is what letter-spaced capitals
-are: they read as furniture rather than as a list of strings.
+**There is no gradient, no polygon and no rounded-rectangle primitive.** A
+gradient is a stack of bands (`vgradient`, `hgradient`), and a diagonal edge is
+a solid triangle (`triangle`). A rounded corner is faked with steps -- which is
+what `draw.panel radius:` does for you, one pixel row per corner pixel -- so a
+panel does not have to be an outline. `tracked` draws one glyph at a time,
+which is what letter-spaced capitals are: they read as furniture rather than as
+a list of strings.
 
 Every method returns the rect it drew, so calls compose and can be hit-tested
 without recomputing geometry.
@@ -714,6 +726,75 @@ ui.panel x: 40, top: 96, w: 420, h: 230     # top edge is 96px from the top
 draw.within strip(0, 56) { ... }             # a 56px bar across the top
 row_at 96, 2, 200, 20                        # the third row of a list
 ```
+
+### Theming and type
+
+Colours, geometry and the type ramp live in `Console::Style`, and every draw
+helper reads its defaults from there. Text asks for a **role**, not a pixel
+size:
+
+```ruby
+draw.text 'PAUSED', x: 640, y: 400, role: :display, align: :center
+draw.text 'hull',   x: 40,  top: 28, role: :caption, color: :muted
+ui.label   text: 'Wave 3', x: 40, top: 28, role: :title
+```
+
+| role | px | tracking | use |
+|---|---|---|---|
+| `:display` | 64 | 2 | title screens, a score that *is* the screen |
+| `:title` | 40 | 1 | screen and dialog headings |
+| `:heading` | 28 | 1 | panel titles, section breaks |
+| `:body` | 20 | 0 | the default: anything a player reads |
+| `:small` | 17 | 0 | secondary readouts, table cells |
+| `:caption` | 14 | 2 | tracked capitals, labelling a value |
+
+`role:` supplies `size_px:` and letter spacing; an explicit `size_px:`,
+`size_enum:` or `track:` still wins over it. Text defaults to `font.ttf`, the
+proportional face that ships with the console; `Style.get(:font_mono)` is
+`tiny.ttf`, for columns of numbers.
+
+> `font.ttf` is the face DragonRuby already uses when a label names no font, so
+> naming it changes no pixels. What changes a screen's look is the **ramp** --
+> sizes and hierarchy a cart previously had to invent per call -- and the
+> surfaces below.
+
+Change one token, several, or the whole look:
+
+```ruby
+Style.set :accent, :accent2                     # one token
+Style.configure radius: 10, surface: :panel_hi  # several, plus the ramp
+Style.theme :paper                              # a named look
+Style.set_type :title, px: 44, track: 1          # one step of the ramp
+
+# Scoped: the tokens are restored afterwards, even if the block raises.
+Style.with(surface: :panel_hi, radius: 0) do
+  draw.panel x: 24, y: 24, w: 320, h: 120
+end
+```
+
+`Style.reset!` runs at every boot, so a cart cannot leak tokens (or a theme)
+into the next one. Three themes ship: `:default`, `:paper` (a light surface
+with dark ink, same geometry) and `:compact` (one step down the ramp, tighter
+targets).
+
+Surfaces are filled, rounded and elevated rather than outlined:
+
+```ruby
+draw.panel x: 32, y: 32, w: 384, h: 240,
+           color: Style.get(:surface_raised),
+           radius: Style.get(:radius),   # 6
+           elevation: :mid               # 2 / 6 / 12, from :elevation
+```
+
+Tokens: `surface`, `surface_raised`, `on_surface`, `radius`, `elevation`
+(`{ low: 2, mid: 6, high: 12 }`), `target` (`{ pointer: 40, primary: 52 }`),
+`font`, `font_mono`, `pad`, `row_h`, `row_gap`, and the colour names the
+widgets already used (`panel`, `panel_d`, `panel_hi`, `border`, `edge`,
+`selection`, `accent`, `accent2`, `text`, `muted`, `shadow`).
+
+[`CART_STYLE.md`](CART_STYLE.md) turns those tokens into rules: type roles,
+target sizes, surface rules, a banned list, and the checklist `./bin/look`
+prints for every scene it captures.
 
 ### UI
 
@@ -1195,8 +1276,10 @@ These live in `samples/`, and are the carts the console ships with.
 | `selftest` | the console's own test suite, with its fixtures |
 
 Each one owns the files it uses — `samples/arcade/sprites/`, `samples/ldtk/maps/`,
-`samples/selftest/fixtures/` — which is what makes them independent. Screenshots
-of each live in `shots/` (regenerate with `--shot`).
+`samples/selftest/fixtures/` — which is what makes them independent. A one-off
+screenshot comes from `--shot`; `./bin/look <cart>` writes one per scene into
+`shots/look/<cart>/` and prints the checklist to score them against (see
+[CART_STYLE.md](CART_STYLE.md)).
 
 They are samples, not your work: copy one into `carts/` to start from it
 rather than editing it where it lives.
@@ -1209,18 +1292,19 @@ rather than editing it where it lives.
 ./bin/run-test
 ```
 
-248 tests / 1677 assertions, executed **inside the real DragonRuby runtime** —
+336 tests / 2213 assertions, executed **inside the real DragonRuby runtime** —
 against the real renderer, the real output collections and the real mruby build,
-not a stand-in. The suite covers geometry, strings, palettes, asset scoping and
-cart isolation, the sprite index and procedural generation, drawing and
-coordinate systems, tweens and easing, scenes, entities, animation, the camera,
-widgets, input, cart selection and pinning, LDTK loading, platformer collision,
-and the runtime wiring.
+not a stand-in. The suite covers geometry, strings, palettes, the style tokens
+and type ramp, asset scoping and cart isolation, the sprite index and procedural
+generation, drawing and coordinate systems (including rounded and elevated
+surfaces), tweens and easing, scenes, entities, animation, the camera, widgets,
+input, cart selection and pinning, the `--look` capture loop, LDTK loading,
+platformer collision, and the runtime wiring.
 
 It prints a machine-readable summary:
 
 ```
-CONSOLE_TEST_STATUS=PASS TESTS=248 ASSERTIONS=1677 FAILURES=0
+CONSOLE_TEST_STATUS=PASS TESTS=336 ASSERTIONS=2213 FAILURES=0
 ```
 
 `./bin/smoke` additionally boots every cart headlessly and fails if any raises.

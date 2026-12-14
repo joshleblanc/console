@@ -156,20 +156,53 @@ module Console
       emit_border resolve(strip_color(spec)), color, alpha, thickness
     end
 
-    # A panel: filled background plus a 1px border.
+    # A panel: filled background, a 1px border, and a lighter top edge.
+    #
+    # `radius:` rounds the corners and `elevation:` drops a shadow behind it.
+    # Both are off by default -- a sharp, flat panel is what every existing
+    # cart draws -- but they are how a panel stops looking like an outline and
+    # starts looking like a surface (see CART_STYLE.md):
+    #
+    #   draw.panel x: 40, y: 40, w: 320, h: 200,
+    #              radius: Style.get(:radius), elevation: :mid
+    #
+    # Radius and elevation both come from Style, so a theme can decide that a
+    # cart's cards are tight and flat without a single call changing.
     def panel(spec = {})
       color = spec[:color] || Style.get(:panel)
       alpha = spec[:alpha]
-      border_color = spec[:border_color]
+      border_color = spec[:border_color] || Style.get(:border)
+      radius = (spec[:radius] || 0).to_i
+      elevation = spec[:elevation]
       r = resolve spec
-      emit_rect r, color, alpha
+
+      # The shadow goes down first: everything the panel draws sits on top.
+      drop_shadow r, radius, elevation
+
+      if radius > 0
+        # The outline is the panel's own rounded shape, and the fill sits one
+        # pixel inside it -- the same place a sharp panel's border sits, so a
+        # rounded panel is never bigger than the rect it was asked for.
+        emit_rounded r, radius, border_color, alpha
+        if r[:w] > 2 && r[:h] > 2
+          emit_rounded expand_rect(r, -1), radius - 1, color, alpha
+        end
+      else
+        emit_rect r, color, alpha
+        emit_border r, border_color, alpha
+      end
+
+      # A 1px highlight along the top inside edge: the detail that reads as
+      # "lit from above" rather than as a flat fill.
       if r[:w] > 2 && r[:h] > 2
         edge_alpha = alpha ? [alpha, 100].min : 100
-        emit_rect({ x: r[:x] + 1, y: r[:y] + r[:h] - 2,
-                    w: r[:w] - 2, h: 1 },
-                  Style.get(:edge), edge_alpha)
+        inset = radius > 0 ? radius : 1
+        hw = r[:w] - (inset * 2)
+        if hw > 0
+          emit_rect({ x: r[:x] + inset, y: r[:y] + r[:h] - 2, w: hw, h: 1 },
+                    Style.get(:edge), edge_alpha)
+        end
       end
-      emit_border r, border_color || Style.get(:border), alpha
       r
     end
 
@@ -268,16 +301,39 @@ module Console
 
     # Text. Returns the visual rect the text occupies, positioned in screen
     # space, so callers can lay out or hit-test without re-measuring.
+    #
+    # `role:` picks a step from the console's type scale (Console::Style.type)
+    # and is how a cart asks for type instead of guessing pixels:
+    #
+    #   draw.text 'PAUSED', x: 640, y: 360, role: :display, align: :center
+    #   draw.text 'hull',   x: 40,  y: 690, role: :body
+    #
+    # A role supplies size_px and letter spacing; an explicit size_px, size_enum
+    # or track: still wins over it. The face comes from Style.get(:font) --
+    # the bundled proportional font.ttf -- unless the caller passes font:.
     def text(str, spec = {})
       color = spec[:color] || Style.get(:text)
       alpha = spec[:alpha]
+      role = spec[:role]
+      ramp = role ? Style.type(role) : nil
       size_enum = spec[:size_enum]
-      size_px = spec[:size_px]
-      font = spec[:font]
+      size_px = spec[:size_px] || (ramp ? ramp[:px] : nil)
+      font = spec[:font] || Style.get(:font)
+      track = spec.key?(:track) ? spec[:track] : (ramp ? ramp[:track] : 0)
       align = spec[:align]
       ax = spec[:anchor_x] || (align == :center ? 0.5 : nil)
       ay = spec[:anchor_y] || (align == :center ? 0.5 : nil)
       str = str.to_s
+
+      # Letter-spaced text is drawn glyph by glyph, which tracked already does.
+      # Tracking is what makes a caption read as furniture rather than as a
+      # stray sentence, so a role can ask for it.
+      if track.to_i > 0
+        return tracked(str, spec.merge(size_enum: size_enum, size_px: size_px,
+                                       font: font, color: color,
+                                       spacing: track.to_i))
+      end
+
       tw, th = measure(str, size_enum, size_px, font)
 
       box = strip_color(spec).merge(w: tw, h: th)
@@ -407,8 +463,9 @@ module Console
       str = str.to_s
       spacing = opts.delete(:spacing) || 2
       size_enum = opts[:size_enum]
-      size_px = opts[:size_px]
-      font = opts[:font]
+      ramp = opts[:role] ? Style.type(opts[:role]) : nil
+      size_px = opts[:size_px] || (ramp ? ramp[:px] : nil)
+      font = opts[:font] || Style.get(:font)
       color = opts[:color] || Style.get(:text)
       alpha = opts[:alpha]
       ax = opts[:anchor_x] || 0.0
@@ -492,6 +549,9 @@ module Console
     # --- measurement -----------------------------------------------------
 
     def measure(str, size_enum = nil, size_px = nil, font = nil)
+      # Measuring has to use the face the label will be drawn in, or a
+      # measured box is right for a font nobody can see.
+      font = Style.get(:font) if font.nil?
       opts = {}
       opts[:size_enum] = size_enum if size_enum
       opts[:size_px] = size_px if size_px
@@ -533,6 +593,94 @@ module Console
       end
       r
     end
+    # A filled rect with rounded corners.
+    #
+    # DragonRuby has no rounded primitive, so the shape is the union of three
+    # rects (a full-height middle, two straight side bands) and one pixel row
+    # per corner pixel, following a quarter circle. A radius-6 panel costs 27
+    # sprites; the alternative -- insetting a rectangle and calling it rounded
+    # -- looks like a bug at every radius.
+    #
+    # The pieces do not overlap, so a translucent panel stays the alpha the
+    # caller asked for instead of doubling up where the shape is assembled.
+    def emit_rounded(r, radius, color, alpha)
+      w = r[:w].to_i
+      h = r[:h].to_i
+      radius = radius.to_i
+      return emit_rect(r, color, alpha) if radius < 1 || w < 2 || h < 2
+      radius = h / 2 if radius > h / 2
+      radius = w / 2 if radius > w / 2
+      radius = radius.to_i
+      return emit_rect(r, color, alpha) if radius < 1
+
+      # The middle column runs the full height, and the two side bands fill
+      # what the corners cut away.
+      emit_rect({ x: r[:x] + radius, y: r[:y], w: w - (radius * 2), h: h },
+                color, alpha)
+      straight_h = h - (radius * 2)
+      if straight_h > 0
+        emit_rect({ x: r[:x], y: r[:y] + radius, w: radius, h: straight_h },
+                  color, alpha)
+        emit_rect({ x: r[:x] + w - radius, y: r[:y] + radius,
+                    w: radius, h: straight_h }, color, alpha)
+      end
+
+      corner_runs(radius).each do |row, inset|
+        cut = radius - inset
+        next if cut <= 0
+        y_bottom = r[:y] + row
+        y_top = r[:y] + h - row - 1
+        emit_rect({ x: r[:x] + inset, y: y_bottom, w: cut, h: 1 }, color, alpha)
+        emit_rect({ x: r[:x] + w - radius, y: y_bottom, w: cut, h: 1 },
+                  color, alpha)
+        unless y_top == y_bottom
+          emit_rect({ x: r[:x] + inset, y: y_top, w: cut, h: 1 }, color, alpha)
+          emit_rect({ x: r[:x] + w - radius, y: y_top, w: cut, h: 1 },
+                    color, alpha)
+        end
+      end
+      r
+    end
+
+    # [row, inset] pairs for one corner of a radius-r quarter circle, cached
+    # per radius. Row 0 is the outer edge; the inset shrinks to 0 at the middle
+    # of the corner, which is where the straight side band takes over.
+    def corner_runs(radius)
+      @corner_runs ||= {}
+      cached = @corner_runs[radius]
+      return cached if cached
+      runs = []
+      radius.times do |row|
+        dy = radius - row - 0.5
+        inset = radius - Math.sqrt((radius * radius) - (dy * dy))
+        runs << [row, (inset + 0.5).to_i]
+      end
+      @corner_runs[radius] = runs
+    end
+
+    # Drop a shadow behind a panel. `elevation` is :low, :mid, :high -- pixels
+    # from the elevation token -- or a number of pixels.
+    def drop_shadow(r, radius, elevation)
+      off = elevation_offset(elevation)
+      return if off.nil? || off <= 0
+      shadow = { x: r[:x] + (off / 2), y: r[:y] - off, w: r[:w], h: r[:h] }
+      emit_rounded shadow, radius, :black, 90
+    end
+
+    def elevation_offset(elevation)
+      return nil if elevation.nil? || elevation == false
+      if elevation.is_a?(Symbol)
+        table = Style.get(:elevation)
+        table.is_a?(Hash) ? table[elevation] : nil
+      else
+        elevation.to_i
+      end
+    end
+
+    def expand_rect(r, by)
+      { x: r[:x] - by, y: r[:y] - by, w: r[:w] + (by * 2), h: r[:h] + (by * 2) }
+    end
+
 
     # Blend two colours. `t` is 0 for the first and 1 for the second.
     def mix(a, b, t)

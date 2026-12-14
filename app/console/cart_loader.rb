@@ -340,6 +340,13 @@ module Console
         Console.goto_scene scene
       end
 
+      # --look <dir> is the render half of the critique loop: screenshot every
+      # scene into <dir> and quit. See Console::Look and CART_STYLE.md.
+      look = cli[:look]
+      if look && !look.to_s.empty?
+        Console::Look.start look, dwell: cli[:look_dwell]
+      end
+
       shot = cli[:shot]
       if shot && !shot.to_s.empty?
         at = cli[:shot_at]

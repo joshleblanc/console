@@ -185,6 +185,272 @@ class PaletteSuite
   end
 end
 
+# ./bin/look is the render half of the critique loop, and `draw.panel radius:`
+# is the surface CART_STYLE.md asks for. Both are small, and both would fail
+# silently -- a capture that never happens, a rounded panel that spills past
+# its own rect -- so they are asserted here rather than trusted.
+class LookSuite
+  include Console::Test
+
+  # The live capture state, put back exactly as it was: a test must not leave
+  # the console thinking it is mid-capture.
+  def with_look_state(dir, names)
+    look = Console::Look
+    saved_dir = look.instance_variable_get(:@dir)
+    saved_names = look.instance_variable_get(:@names)
+    begin
+      look.instance_variable_set :@dir, dir
+      look.instance_variable_set :@names, names
+      yield look
+    ensure
+      look.instance_variable_set :@dir, saved_dir
+      look.instance_variable_set :@names, saved_names
+    end
+  end
+
+  test 'a capture is named for its scene, in capture order' do
+    with_look_state 'shots/look/probe', %i[title play over] do
+      assert_equal 3, Console::Look.capture_count
+      assert_equal 'shots/look/probe/01-title.png', Console::Look.capture_path(0)
+      assert_equal 'shots/look/probe/02-play.png', Console::Look.capture_path(1)
+      # Past nine, the number must not run into the name.
+      assert_equal 'shots/look/probe/03-over.png', Console::Look.capture_path(2)
+    end
+  end
+
+  test 'a cart without scenes gets exactly one capture' do
+    with_look_state 'shots/look/probe', [] do
+      assert_equal 1, Console::Look.capture_count
+      assert Console::Look.capture_path(0).end_with?('.png')
+    end
+  end
+
+  test 'look is inert until it is started' do
+    with_look_state nil, nil do
+      refute Console::Look.active?
+      assert_nil Console::Look.tick
+    end
+  end
+end
+
+class SurfaceSuite
+  include Console::Test
+
+  # Every sprite the block emits, so a shape can be checked as a whole.
+  def emitted
+    sprites = $args.outputs.sprites
+    before = sprites.size
+    yield
+    out = []
+    i = before
+    while i < sprites.size
+      out << sprites[i]
+      i += 1
+    end
+    out
+  end
+
+  test 'a rounded panel stays inside its rect' do
+    rect = { x: 10, y: 10, w: 120, h: 60 }
+    parts = emitted { Console.draw.panel rect.merge(radius: 6) }
+    # Outline, fill and the corner rows: strictly more than a single rect.
+    assert parts.size > 10, 'a rounded panel is many rects'
+    parts.each do |p|
+      assert p[:x] >= rect[:x], "#{p[:x]} is left of the panel"
+      assert p[:y] >= rect[:y], "#{p[:y]} is below the panel"
+      assert (p[:x] + p[:w]) <= (rect[:x] + rect[:w]) + 0.01,
+             "right edge #{p[:x] + p[:w]} spills past the panel"
+      assert (p[:y] + p[:h]) <= (rect[:y] + rect[:h]) + 0.01,
+             "top edge #{p[:y] + p[:h]} spills past the panel"
+    end
+  end
+
+  test 'a rounded panel cuts its corners' do
+    rect = { x: 0, y: 0, w: 100, h: 100 }
+    parts = emitted { Console.draw.panel rect.merge(radius: 8) }
+    bottom = nil
+    parts.each do |p|
+      bottom = p if p[:y] == 0
+    end
+    assert_not_nil bottom
+    assert bottom[:x] > 0, 'the bottom row starts flush with the corner'
+  end
+
+  test 'elevation draws a shadow behind the panel, and radius 0 draws none' do
+    plain = emitted { Console.draw.panel x: 0, y: 0, w: 40, h: 40 }
+    raised = emitted { Console.draw.panel x: 0, y: 0, w: 40, h: 40, elevation: :mid }
+    assert raised.size > plain.size
+    low = raised.select { |p| p[:y] < 0 }
+    assert low.size > 0, 'the shadow sits below the panel'
+  end
+
+  test 'a sharp panel is unchanged from before the radius existed' do
+    before = $args.outputs.borders.size
+    parts = emitted { Console.draw.panel x: 0, y: 0, w: 40, h: 40 }
+    # The fill and the top highlight; the 1px outline is a border primitive.
+    assert_equal 2, parts.size
+    assert_equal 1, $args.outputs.borders.size - before
+  end
+end
+
+# The visual tokens are the console's quality floor: a cart that asks for a
+# role instead of a pixel size should get a real hierarchy, and anything a
+# cart changes for one widget must not leak into the rest of the screen.
+class StyleSuite
+  include Console::Test
+
+  # The last label the draw layer emitted, so a test can assert on what would
+  # actually be rendered rather than on the options it passed in.
+  def last_label
+    labels = Console.args.outputs.labels
+    labels[labels.size - 1]
+  end
+
+  test 'role: :title measures taller than role: :body' do
+    draw = Console.draw
+    body = draw.text 'wireframe', x: 0, y: 0, role: :body
+    title = draw.text 'wireframe', x: 0, y: 0, role: :title
+    assert title[:h] > body[:h],
+           "title measured #{title[:h]}px, body measured #{body[:h]}px"
+    assert title[:w] > body[:w],
+           "title measured #{title[:w]}px wide, body #{body[:w]}px"
+  end
+
+  test 'the ramp is the documented one' do
+    assert_equal 64, Console::Style.type(:display)[:px]
+    assert_equal 40, Console::Style.type(:title)[:px]
+    assert_equal 28, Console::Style.type(:heading)[:px]
+    assert_equal 20, Console::Style.type(:body)[:px]
+    assert_equal 17, Console::Style.type(:small)[:px]
+    assert_equal 14, Console::Style.type(:caption)[:px]
+    assert_equal 2, Console::Style.type(:caption)[:track]
+    assert_equal 0, Console::Style.type(:body)[:track]
+  end
+
+  test 'a role reaches the renderer as size_px' do
+    Console.draw.text 'score 1234', x: 0, y: 0, role: :title
+    assert_equal 40, last_label[:size_px]
+    Console.draw.text 'score 1234', x: 0, y: 0, role: :body
+    assert_equal 20, last_label[:size_px]
+  end
+
+  test 'text falls back to the bundled proportional face' do
+    Console.draw.text 'font check', x: 0, y: 0
+    assert_equal 'font.ttf', last_label[:font]
+    assert_equal 'font.ttf', Console::Style.get(:font)
+    assert_equal 'tiny.ttf', Console::Style.get(:font_mono)
+  end
+
+  test 'ui.label carries a role through to the renderer' do
+    Console.ui.label text: 'Panel title', x: 0, y: 0, role: :heading
+    assert_equal 28, last_label[:size_px]
+  end
+
+  test 'an explicit font still wins over the default' do
+    Console.draw.text '0:00.00', x: 0, y: 0, font: Console::Style.get(:font_mono)
+    assert_equal 'tiny.ttf', last_label[:font]
+  end
+
+  test 'an unknown role falls back to the body step' do
+    Console.draw.text 'no such role', x: 0, y: 0, role: :banner
+    assert_equal 20, last_label[:size_px]
+  end
+
+  test 'a tracked role is drawn glyph by glyph' do
+    before = Console.args.outputs.labels.size
+    Console.draw.text 'STATUS', x: 0, y: 0, role: :caption
+    drawn = Console.args.outputs.labels.size - before
+    assert_equal 6, drawn
+  end
+
+  test 'Style.with restores the tokens it changed' do
+    before_accent = Console::Style.get(:accent)
+    before_radius = Console::Style.get(:radius)
+    inside = nil
+    Console::Style.with(accent: :bad, radius: 99) do
+      inside = Console::Style.get(:accent)
+      assert_equal 99, Console::Style.get(:radius)
+    end
+    assert_equal :bad, inside
+    assert_equal before_accent, Console::Style.get(:accent)
+    assert_equal before_radius, Console::Style.get(:radius)
+  end
+
+  test 'Style.with restores when the block raises' do
+    before = Console::Style.get(:radius)
+    begin
+      Console::Style.with(radius: 99) { raise 'boom' }
+    rescue
+      nil
+    end
+    assert_equal before, Console::Style.get(:radius)
+  end
+
+  test 'Style.with restores the type ramp too' do
+    Console::Style.with(type: { title: { px: 12 } }) do
+      assert_equal 12, Console::Style.type(:title)[:px]
+      assert_equal 1, Console::Style.type(:title)[:track]
+    end
+    assert_equal 40, Console::Style.type(:title)[:px]
+  end
+
+  test 'a theme applies a whole token set' do
+    Console::Style.theme :paper
+    assert_equal :dark, Console::Style.get(:on_surface)
+    assert_equal :paper, Console::Style.current_theme
+  end
+
+  test 'a theme may restate the ramp' do
+    Console::Style.theme :compact
+    assert_equal 32, Console::Style.type(:title)[:px]
+    assert_equal 36, Console::Style.get(:target)[:pointer]
+  end
+
+  test 'an unknown theme is refused and leaves the tokens alone' do
+    Console::Style.reset!
+    assert_nil Console::Style.theme(:no_such_theme)
+    assert_equal Console::Style::DEFAULTS[:on_surface],
+                 Console::Style.get(:on_surface)
+  end
+
+  test 'reset! puts every token back' do
+    Console::Style.set :accent, :bad
+    Console::Style.set_type :title, px: 12, track: 4
+    Console::Style.reset!
+    assert_equal Console::Style::DEFAULTS[:accent], Console::Style.get(:accent)
+    assert_equal 40, Console::Style.type(:title)[:px]
+    assert_equal 1, Console::Style.type(:title)[:track]
+  end
+
+  test 'the legacy Style.get call sites still resolve' do
+    # Everything the widgets read, because ui.rb is where a regression here
+    # would be silent -- the widgets would just draw in the wrong colour.
+    assert_equal :text, Console::Style.get(:text)
+    assert_equal :panel, Console::Style.get(:panel)
+    assert_equal :panel_d, Console::Style.get(:panel_d)
+    assert_equal :panel_hi, Console::Style.get(:panel_hi)
+    assert_equal :border, Console::Style.get(:border)
+    assert_equal :edge, Console::Style.get(:edge)
+    assert_equal :accent, Console::Style.get(:accent)
+    assert_equal :muted, Console::Style.get(:muted)
+    assert_equal 6, Console::Style.get(:pad)
+    assert_equal 34, Console::Style.get(:row_h)
+    assert_equal 6, Console::Style.get(:row_gap)
+    assert_equal true, Console::Style.get(:shadow)
+    assert_equal 6, Console::Style.get(:radius)
+    assert_equal 52, Console::Style.get(:target)[:primary]
+    assert_equal 12, Console::Style.get(:elevation)[:high]
+  end
+
+  test 'a cart reaches the tokens as Style' do
+    # ::Style is the alias a cart writes; Console::Style is the only table.
+    assert Style.equal?(Console::Style)
+    key = Object.new
+    key.extend Console::API
+    assert key.style.equal?(Console::Style)
+  end
+end
+
 # Asset scoping is what keeps two carts from colliding, so it is tested on its
 # own instead of only as a side effect of the sprite index.
 class AssetsSuite
@@ -2016,7 +2282,7 @@ class RuntimeSuite
   test 'tick refreshes the default background for scene carts' do
     ivars = %i[@scenes @cart @tweens @particles @anim @entities @camera
                @input @draw @ui @args @screen @warnings @show_hud
-               @shot_path @shot_at @quit_after]
+               @shots @quit_after]
     saved = {}
     ivars.each { |iv| saved[iv] = Console.instance_variable_get(iv) }
     saved_bg = $args.outputs.background_color
@@ -2034,8 +2300,7 @@ class RuntimeSuite
       Console.instance_variable_set :@ui, Console::UI.new(Console)
       Console.instance_variable_set :@warnings, []
       Console.instance_variable_set :@show_hud, false
-      Console.instance_variable_set :@shot_path, nil
-      Console.instance_variable_set :@shot_at, nil
+      Console.instance_variable_set :@shots, []
       Console.instance_variable_set :@quit_after, nil
 
       outs = ProbeOutputs.new

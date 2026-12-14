@@ -1,0 +1,187 @@
+#!/bin/sh
+# Look at a cart: capture every scene, then print the checklist to score them.
+#
+#   ./bin/look arcade                 every scene -> shots/look/arcade/*.png
+#   ./bin/look samples/hello          a cart by path
+#   ./bin/look arcade --dwell 90      give each scene longer to settle
+#
+# A cart is not done until every PNG this writes passes the checklist it
+# prints. The rules being scored are CART_STYLE.md; the checklist is the same
+# list, in review order.
+#
+# The capture is one engine run -- --look builds a screenshot per scene from
+# the scenes the cart registers -- so a scene that only appears after three
+# minutes of play is not captured, but every scene you can name is.
+#
+# The engine is normally a sibling of this checkout (../dragonruby, .exe on
+# Windows). Set DRAGONRUBY to point somewhere else, which is what a git
+# worktree or a CI box needs.
+set -u
+
+cd "$(dirname "$0")/.." || exit 1
+DIR=$(pwd)
+
+DRAGONRUBY=${DRAGONRUBY:-}
+if [ -z "$DRAGONRUBY" ]; then
+  for candidate in "$(dirname "$DIR")/dragonruby" "$(dirname "$DIR")/dragonruby.exe"; do
+    if [ -f "$candidate" ]; then
+      DRAGONRUBY=$candidate
+      break
+    fi
+  done
+fi
+if [ -z "$DRAGONRUBY" ]; then
+  echo "look: cannot find dragonruby next to the console (looked in $(dirname "$DIR"))" >&2
+  echo "look: set DRAGONRUBY=/path/to/dragonruby to point at the engine" >&2
+  exit 1
+fi
+
+# --- the cart, resolved the way the loader resolves it ---------------------
+
+cart_entry() {
+  if [ -f "$1/app/main.rb" ]; then
+    echo "$1/app/main.rb"
+  elif [ -f "$1/app/$(basename "$1").rb" ]; then
+    echo "$1/app/$(basename "$1").rb"
+  fi
+}
+
+available_carts() {
+  for gallery in carts samples; do
+    for dir in "$gallery"/*/; do
+      [ -d "$dir" ] || continue
+      dir=${dir%/}
+      [ -n "$(cart_entry "$dir")" ] && echo "$dir"
+    done
+  done | sort
+}
+
+# --- arguments ------------------------------------------------------------
+#
+# The first bare argument is the cart, --dwell is ours, and anything else is
+# handed to the engine untouched (--ticks, --hud, ...).
+
+CART=""
+DWELL=""
+EXTRA=""
+LIST=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dwell)
+      DWELL=${2:-}
+      shift 2
+      ;;
+    --dwell=*)
+      DWELL=${1#--dwell=}
+      shift
+      ;;
+    --list-carts)
+      LIST=1
+      shift
+      ;;
+    -*)
+      EXTRA="$EXTRA $1"
+      shift
+      ;;
+    *)
+      if [ -z "$CART" ]; then
+        CART=$1
+      else
+        EXTRA="$EXTRA $1"
+      fi
+      shift
+      ;;
+  esac
+done
+
+if [ -n "$LIST" ]; then
+  available_carts
+  exit 0
+fi
+
+if [ -z "$CART" ]; then
+  echo "usage: ./bin/look <cart> [--dwell <frames>]" >&2
+  echo "       ./bin/look --list-carts" >&2
+  exit 2
+fi
+
+case "$CART" in
+  */*) CART_DIR=$CART ;;
+  *)
+    if [ -n "$(cart_entry "carts/$CART")" ]; then
+      CART_DIR="carts/$CART"
+    elif [ -n "$(cart_entry "samples/$CART")" ]; then
+      CART_DIR="samples/$CART"
+    else
+      CART_DIR="carts/$CART"
+    fi
+    ;;
+esac
+
+if [ -z "$(cart_entry "$CART_DIR")" ]; then
+  echo "look: no cart at $CART_DIR" >&2
+  echo "look: available: $(available_carts | tr '\n' ' ')" >&2
+  exit 1
+fi
+
+NAME=$(basename "$CART_DIR")
+OUT="shots/look/$NAME"
+
+# A stale PNG is worse than a missing one: it gets scored as this cart.
+mkdir -p "$OUT" || exit 1
+rm -f "$OUT"/*.png 2>/dev/null
+
+# --- capture ---------------------------------------------------------------
+
+LOOK_ARGS=""
+[ -n "$DWELL" ] && LOOK_ARGS="--look-dwell $DWELL"
+
+# Unquoted $LOOK_ARGS / $EXTRA is deliberate: they are argument lists, split
+# here into the separate words the engine expects.
+# shellcheck disable=SC2086
+"$DRAGONRUBY" "$DIR" --cart "$CART_DIR" --look "$OUT" $LOOK_ARGS $EXTRA
+STATUS=$?
+
+# --- what landed ----------------------------------------------------------
+
+COUNT=0
+for f in "$OUT"/*.png; do
+  [ -f "$f" ] || continue
+  COUNT=$((COUNT + 1))
+  echo "  $(basename "$f")  ($(wc -c < "$f" | tr -d ' ') bytes)"
+done
+
+echo ""
+if [ "$COUNT" -eq 0 ]; then
+  echo "look: no PNGs were written to $OUT -- the capture failed." >&2
+  echo "look: run ./bin/run $CART once and read the error on screen." >&2
+  exit 1
+fi
+
+echo "look: $COUNT capture(s) in $OUT"
+echo ""
+cat <<'CHECKLIST'
+CART_STYLE.md checklist -- score every PNG above, on every frame:
+
+  [ ] 1  art direction: one sentence at the top of the cart file, naming
+         subject, light, palette and mood
+  [ ] 2  type: role: only; nothing under 16px except a tracked :caption
+  [ ] 3  type: at most three roles on one screen; body is :body or larger
+  [ ] 4  type: exactly one :display or :title, and it is the subject
+  [ ] 5  surfaces: filled, rounded (4-8px), elevated -- never a border-only panel
+  [ ] 6  empty space: no panel more than 40% empty
+  [ ] 7  colour: one accent plus one highlight; the accent means interactive
+  [ ] 8  colour is never the only state signal
+  [ ] 9  targets: controls at least 40px tall, primary actions at least 52px
+  [ ] 10 two primary actions are never adjacent
+  [ ] 11 containment: nothing overlaps, no text leaves its container
+  [ ] 12 states: resting/hover/focus/pressed for every control
+  [ ] 13 every state change has motion or a flash
+  [ ] 14 banned: default-face body text, more than three type sizes, a flat
+         single-colour background, colour-only state, empty rectangles as cards
+
+The rules behind each line are in CART_STYLE.md. A cart is not done until
+every line passes on every PNG: fix the cart, then run ./bin/look again.
+CHECKLIST
+
+exit $STATUS

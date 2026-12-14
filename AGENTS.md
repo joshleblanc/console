@@ -40,6 +40,8 @@ binaries:
 - `carts/<name>/` — one cart each, entry `app/main.rb`, defining a class named
   after the directory. A cart owns its `sprites/`, `sounds/`, `maps/`, `data/`.
 - `samples/selftest/` — the test suite and its fixtures.
+- `CART_STYLE.md` — the visual rules a cart has to pass; see "Visual quality"
+  below. `app/console/style.rb` holds the tokens and type scale it names.
 - `sprites/` — console starter art (fallback for carts without their own).
 - `bin/` — scripts; each has a POSIX `sh` version and a `.bat` twin.
 - `shots/`, `errors/`, `builds/`, `dragonstation.json` are git-ignored.
@@ -56,6 +58,7 @@ Run from the repo root. On Windows use the `.bat` form (`bin\run.bat`).
 ./bin/run-test                         # self test; passes iff it prints CONSOLE_TEST_STATUS=PASS
 ./bin/smoke [ticks]                    # boot every cart headlessly, fail if any raises
 ./bin/run hello --ticks 60 --shot shots/hello.png   # headless screenshot
+./bin/look <cart>                      # screenshot every scene + print CART_STYLE.md's checklist
 ```
 
 After changing the library, run `run-test` **and** `smoke`. Tests execute inside
@@ -70,6 +73,33 @@ the script's success output alone.
 The `publish-*` and `update-library` scripts talk to packaging or a remote
 site; only run them (even `--dry-run`) when asked.
 
+## Visual quality: CART_STYLE.md and `bin/look`
+
+A cart that runs is not a cart that is done. **[CART_STYLE.md](CART_STYLE.md) is
+the rulebook**: quantified rules for type, layout, surfaces, colour and
+interaction, sized against a 1280x720 desktop window, plus a numbered checklist.
+It exists because the console used to ship a style table nothing read, which is
+how carts ended up in DragonRuby's default face at hand-picked pixel sizes with
+1px-outlined rectangles for cards.
+
+The loop is render-then-critique, and it is not optional:
+
+```sh
+./bin/look <cart>              # every scene -> shots/look/<cart>/NN-<scene>.png
+./bin/look <cart> --dwell 90   # longer settle per scene
+```
+
+1. Write the cart's one art-direction sentence at the top of its entry file.
+2. Build with `role:` text (`draw.text 'X', role: :title`), filled, rounded,
+   elevated `draw.panel`, and the `Style.get(:target)` sizes.
+3. Run `bin/look`, open every PNG it wrote, and score each one against the
+   checklist it printed.
+4. Fix the cart, not the checklist, and run `bin/look` again.
+
+**A cart is not reported as done before `bin/look` has been run and every
+failing item fixed.** A screenshot that has not been opened is not a review.
+
+---
 ## Conventions and gotchas
 
 - **This is mruby 3.0, not CRuby.** No `Regexp` (use `Console::Str`); `/` is

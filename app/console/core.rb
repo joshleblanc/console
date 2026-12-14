@@ -35,7 +35,7 @@ module Console
     attr_reader :args, :draw, :input, :ui, :entities, :anim, :audio
     attr_reader :camera, :tweens, :particles, :scenes, :cart, :cart_name
     attr_accessor :show_hud, :ui_store, :screen, :warnings, :test_mode
-    attr_accessor :quit_after, :shot_path, :shot_at
+    attr_accessor :quit_after
     attr_reader :booted_at
   end
 
@@ -44,8 +44,9 @@ module Console
   @screen = { w: 1280, h: 720 }
   @warnings = []
   @test_mode = false
-  @shot_path = nil
-  @shot_at = nil
+  # Pending screenshots: { path:, at: }. A queue rather than one slot because
+  # ./bin/look captures every scene of a cart in a single run.
+  @shots = []
 
   # --- lifecycle --------------------------------------------------------
 
@@ -63,6 +64,13 @@ module Console
     @cart = cart
     @cart.extend Console::API unless @cart.respond_to?(:spawn)
     @booted = false
+
+    # Style is global on purpose -- draw helpers read it without threading a
+    # theme through every call -- so it is put back to its defaults at boot.
+    # A cart that set tokens (or picked a theme) must not colour the next cart,
+    # and --selftest runs after whichever cart happened to boot. Only carts get
+    # the reset: a test that inspects a theme calls Console.boot itself.
+    Style.reset!
 
     @screen = { w: args.grid.w, h: args.grid.h }
     @ui_store = {}
@@ -192,6 +200,9 @@ module Console
     ui.hud if @show_hud
     draw_warnings
 
+    # 7. the look capture, which is a scheduled screenshot per scene, then
+    # whatever it queued this frame.
+    Look.tick if Look.active?
     handle_shot(tick_count)
     handle_quit(tick_count)
   end
@@ -344,21 +355,34 @@ module Console
 
   # --- headless helpers --------------------------------------------------
 
-  # Request a screenshot at `at_tick`, written into the game directory.
+  # Queue a screenshot at `at_tick`, written into the game directory.
+  #
+  # Several may be pending at once -- `--shot` queues one, ./bin/look queues
+  # one per scene -- and each fires on the first frame at or after its tick,
+  # so a missed tick (a hitched frame) still writes the image.
   def self.screenshot(path, at_tick = nil)
-    @shot_path = path
-    @shot_at = at_tick || Kernel.tick_count
+    @shots << { path: path, at: at_tick || Kernel.tick_count }
+    path
+  end
+
+  def self.pending_shots
+    @shots.dup
   end
 
   def self.handle_shot(tick_count)
-    return unless @shot_path
-    return unless tick_count == @shot_at
+    return if @shots.size == 0
     # The capture region is explicit: DragonRuby expects x/y/w/h (and an
     # alpha) alongside the path, and silently does nothing without them.
     grid = args.grid
-    args.outputs.screenshots << { x: 0, y: 0, w: grid.w, h: grid.h,
-                                  path: @shot_path, a: 255 }
-    @shot_path = nil
+    fired = []
+    @shots.each do |shot|
+      next if tick_count < shot[:at]
+      args.outputs.screenshots << { x: 0, y: 0, w: grid.w, h: grid.h,
+                                    path: shot[:path], a: 255 }
+      fired << shot
+    end
+    fired.each { |shot| @shots.delete shot }
+    fired.size
   end
 
   def self.handle_quit(tick_count)
@@ -727,6 +751,26 @@ module Console
 
     def top(y)
       Console::Geom.top y
+    end
+
+    # --- style ------------------------------------------------------------
+
+    # The console's visual tokens, so a cart restyles itself without reaching
+    # through the namespace:
+    #
+    #   style.set :accent, :accent2
+    #   style.configure radius: 10
+    #   style.theme :paper
+    #   style.with(surface: :panel_hi) { draw.panel r }
+    #
+    # `Style` is the same object at top level; see app/console/style.rb.
+    def style
+      Console::Style
+    end
+
+    # Pick a named look: style.theme :paper
+    def theme(name)
+      Console::Style.theme name
     end
 
     # --- levels -----------------------------------------------------------

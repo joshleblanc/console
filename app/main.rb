@@ -23,12 +23,15 @@
 #   --hud            start with the debug overlay on
 #   --scene <name>   jump straight into a named scene
 #   --shot <path>    write a screenshot after a second and exit
+#   --look <dir>     screenshot every scene into <dir>, then exit (bin/look)
+#   --look-dwell <n> frames each scene gets to settle before --look captures
 #   --ticks <n>      quit after n frames (headless smoke runs)
 #
 require 'app/console/version.rb'
 require 'app/console/str.rb'
 require 'app/console/geom.rb'
 require 'app/console/palette.rb'
+require 'app/console/style.rb'
 require 'app/console/assets.rb'
 require 'app/console/draw.rb'
 require 'app/console/input.rb'
@@ -47,6 +50,7 @@ require 'app/console/body.rb'
 require 'app/console/testing.rb'
 require 'app/console/cart_loader.rb'
 require 'app/console/core.rb'
+require 'app/console/look.rb'
 
 module Main
   # DragonRuby calls `boot` once. Resolve the cart and start the console.

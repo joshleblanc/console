@@ -1,7 +1,9 @@
-# Console::Palette -- named colors and a tiny style table.
+# Console::Palette -- named colors.
 #
 # Every draw helper defaults its colors from this table, so a cart can restyle
-# the whole console by assigning to Palette instead of touching call sites.
+# the whole console by changing a colour here instead of touching call sites.
+# The tokens the helpers read (surfaces, accents, ink) live one level up in
+# Console::Style -- see app/console/style.rb; these are the colours they name.
 module Console
   module Palette
     extend self
@@ -52,35 +54,6 @@ module Console
     def to_a(color)
       h = to_hash color
       [h[:r], h[:g], h[:b]]
-    end
-  end
-
-  # Console::Style -- default visual constants for the built-in widgets.
-  module Style
-    extend self
-
-    DEFAULTS = {
-      font: 'tiny.ttf',
-      size_enum: 0,
-      size_px: nil,
-      text: :text,
-      muted: :muted,
-      panel: :panel,
-      panel_d: :panel_d,
-      panel_hi: :panel_hi,
-      border: :border,
-      edge: :edge,
-      selection: :selection,
-      accent: :accent,
-      accent2: :accent2,
-      shadow: true,
-      pad: 6,
-      row_h: 34,
-      row_gap: 6
-    }
-
-    def get(key)
-      DEFAULTS[key]
     end
   end
 end
