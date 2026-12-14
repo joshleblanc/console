@@ -199,6 +199,8 @@ module Console
       return [c[:tile_w], c[:tile_h]] if c
       p = path(name)
       if p.is_a?(Symbol) && generated?(p)
+        recorded = @generated[p.to_s] || @generated[p]
+        return [recorded[0], recorded[1]] if recorded.is_a?(Array)
         pa = (args || $args).pixel_array(p)
         return [pa.width, pa.height]
       end
@@ -300,7 +302,11 @@ module Console
       else
         pa.pixels.fill(rgba(rgb), 0, w * h)
       end
-      @generated[key] = true
+      # Store the natural size with the generated flag: the pixel-array
+      # handle is not readable across the boot/tick boundary in every
+      # engine version, and natural_size must stay accurate for sprites that
+      # were synthesised in setup (e.g. a triangle cut from a generated texture).
+      @generated[key] = [w, h]
       @registry[key] = key.to_sym
       key.to_sym
     end

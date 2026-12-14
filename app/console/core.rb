@@ -304,6 +304,7 @@ module Console
       draw.text w[:text],
                 x: 10,
                 y: @screen[:h] - 10 - (i * 18),
+                anchor_y: 1.0,
                 size_enum: -3,
                 color: Palette::COLORS[:warn]
     end

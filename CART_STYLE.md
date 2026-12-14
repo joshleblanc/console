@@ -51,7 +51,8 @@ screen reading as a pile of unrelated rectangles.
 palette. Do not introduce a fourth hue for one element.
 
 **1.3** Backgrounds are never a single flat colour: a `draw.vgradient`,
-`draw.hgradient`, a texture, or a sky/shape layer. Two stops are enough.
+`draw.hgradient`, a `draw.radial_gradient` glow, a texture, or a sky/shape
+layer (`draw.triangle`, `draw.circle`, `draw.ellipse`). Two stops are enough.
 
 ---
 
@@ -96,6 +97,11 @@ in it comes out small.
 DragonRuby's built-in face means the cart passed its own font or drew a raw
 label -- that is banned body text (7.1).
 
+**2.8** Alignment is `align: :left` / `:center` / `:right` (never manual x
+offsets), which moves only the horizontal anchor and works for `draw.tracked`
+too. Size changes go through `scale:`; use `draw.measure_text` for containment
+checks rather than estimating widths.
+
 ---
 
 ## 3. Layout and hierarchy
@@ -115,12 +121,17 @@ Left-align reading text.
 **3.6** Interactive rows are full-width within their panel, so the target is the
 row and not the word.
 
+**3.7** Flow layout is `ui.stack`: direction, `gap:` and `padding:` in the
+8/16/24/32 scale, no hand-added row offsets. Omit `h:` and anchor with `top:` so the stack
+sizes to its content.
+
 ---
 
 ## 4. Surfaces
 
 **4.1** Never draw a border-only rectangle as a card. A card is **filled**, has
-**rounded corners** and sits **above** what is behind it:
+**rounded corners** and sits **above** what is behind it. An outline
+(`draw.panel outline: true`) is for focus rings and ghosted slots, not a card:
 
 ```ruby
 draw.panel x: 32, y: 32, w: 384, h: 240,

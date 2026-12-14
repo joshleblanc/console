@@ -661,25 +661,66 @@ Overlays stack: each scene is updated and drawn bottom to top, and
 draw.rect   x: 0, y: 0, w: 100, h: 50, color: :accent
 draw.border x: 0, y: 0, w: 100, h: 50, color: :muted
 draw.panel  x: 0, y: 0, w: 100, h: 50, title: 'STATS'
-draw.text   'hello', x: 0, y: 0, role: :body, color: :text
 draw.panel  x: 24, y: 24, w: 320, h: 200, radius: 6, elevation: :mid
+draw.panel  x: 24, y: 24, w: 320, h: 200, radius: 6, outline: true
+draw.text   'hello', x: 0, y: 0, role: :body, color: :text
+draw.text   'centred', x: 640, y: 360, role: :title, align: :center
+draw.text   'LIT', x: 100, y: 80, role: :heading, scale: 1.35
 draw.sprite path: :hero, x: 0, y: 0, w: 32, h: 32
+draw.sprite path: :tex, x: 0, y: 0, x2: 32, y2: 0, x3: 0, y3: 32
 draw.line   0, 0, 100, 100, :white, 2
 draw.grid   x: 0, y: 0, w: 200, h: 100, cols: 8, rows: 4
 draw.bar    { x: 0, y: 0, w: 100, h: 10 }, 5, 10
 draw.tracked 'STATUS', x: 24, y: 700, size_px: 14, spacing: 3
 draw.triangle [0, 0], [40, 0], [0, 40], :accent
+draw.circle x: 200, y: 120, r: 24, color: :accent
+draw.ellipse x: 200, y: 120, rx: 40, ry: 18, color: :warn, alpha: 180
+draw.radial_gradient { x: 40, y: 40, w: 160, h: 160 }, :accent, nil
 draw.vgradient { x: 0, y: 0, w: 200, h: 100 }, :panel, :panel_d
 draw.hgradient { x: 0, y: 0, w: 200, h: 100 }, :black, :panel
 ```
 
-**There is no gradient, no polygon and no rounded-rectangle primitive.** A
-gradient is a stack of bands (`vgradient`, `hgradient`), and a diagonal edge is
-a solid triangle (`triangle`). A rounded corner is faked with steps -- which is
-what `draw.panel radius:` does for you, one pixel row per corner pixel -- so a
-panel does not have to be an outline. `tracked` draws one glyph at a time,
-which is what letter-spaced capitals are: they read as furniture rather than as
-a list of strings.
+**Painter's order.** Every draw call appends to one ordered list
+(`outputs.primitives`) with a `primitive_marker`, so the last thing drawn is on
+top. A `draw.panel` covers lines, borders and text drawn before it, and a scrim
+(`ui.scrim`, or a `draw.rect` with `alpha:`) dims everything beneath it. Calls
+keep one visual order instead of being split into separate category buckets.
+
+**Shapes without asset files.** `draw.triangle` fills a triangle in one call,
+and `draw.sprite` can texture one by passing destination vertices `x2:`, `y2:`,
+`x3:`, `y3:` (source vertices default to the texture's rectangle, or pass
+`source_x2:`/`source_y2:`/`source_x3:`/`source_y3:`). `draw.circle` and
+`draw.ellipse` draw an anti-aliased tinted disc from a cached generated
+texture: `x:`/`y:` is the centre, the radius comes from `r:`/`radius:`,
+`rx:`/`ry:` or a bounding `w:`/`h:`/`place:`. `draw.radial_gradient` draws a
+radial falloff with no asset file -- pass a `to` colour, or `nil`/`:transparent`
+to fade alpha to zero. `vgradient` and `hgradient` remain band stacks.
+
+**Rounded panels.** A rounded `draw.panel` is one call and a cached 9-slice
+surface (at most nine sprites): fill, border and top highlight are baked in,
+`elevation:` (`:low`/`:mid`/`:high`) drops a matching shadow first, and
+`outline: true` (or `fill: false`) draws the rounded stroke alone with no
+square hairline behind it. `radius: 0` keeps the sharp path.
+
+**Text alignment, scale and measurement.** `align:` is `:left`, `:center` or
+`:right` and moves only the horizontal anchor, so a centred or right-aligned
+string never jumps vertically; it behaves the same for `draw.tracked`. An
+explicit `anchor_x:` wins over `align:`, and `anchor_y:` is independent.
+`scale:` multiplies the chosen size (role or `size_px:`) and its tracking.
+`draw.measure_text(str, spec)` returns `[w, h]` exactly as `draw.text` would
+draw it (roles, track, scale included), and `draw.text_rect` returns the same
+as `{ w:, h: }`.
+
+**Raw primitives.** `draw.raw` emits an already-built primitive into the same
+ordered list. A `path:` is resolved like `draw.sprite`'s: a String is
+cart-relative, a registered sprite name becomes its path, and a missing asset
+logs a warning through `Console.warn` and is skipped rather than rendered as
+the engine's red missing-texture box. `primitive_marker` is inferred when
+absent (`text:` -> `:label`, `path:` -> `:sprite`, `x2:`/`y2:` -> `:line`,
+else `:solid`).
+
+`tracked` draws one glyph at a time, which is what letter-spaced capitals are:
+they read as furniture rather than as a list of strings.
 
 Every method returns the rect it drew, so calls compose and can be hit-tested
 without recomputing geometry.
@@ -866,6 +907,40 @@ goto :play if m[:clicked] == 'PLAY'          # also m[:index], m[:items]
 s = ui.slider x: 0, y: 0, w: 200, key: 'volume', min: 0, max: 100
 # s[:value] is persisted in ui_store under :key
 ```
+
+**Widgets read `role:` and `Console::Style` tokens.** `ui.label`, `ui.chip`,
+`ui.button`, `ui.checkbox`, `ui.menu`, `ui.bar`, `ui.slider`, `ui.panel` titles
+and `ui.status_bar` all accept `role:` for their text, and geometry/colour
+defaults come from `radius`, `surface`, `pad` and `target`. A scoped override
+restyles a whole subtree without touching the cart's theme:
+
+```ruby
+Style.with(radius: 16, surface: :panel_hi) do
+  ui.panel x: 40, top: 80, w: 320, h: 160, title: 'STATS', role: :heading
+end
+```
+
+**Stacks.** `ui.stack` lays children out in flow instead of hand-computed
+coordinates:
+
+```ruby
+ui.stack x: 40, top: 80, w: 320, gap: 12, padding: 16 do |s|
+  s.label  text: 'SETTINGS', role: :heading
+  s.button text: 'CONTINUE', id: 'continue', h: 44
+  s.bar    value: hp, max: max_hp
+  s.chip   text: 'ok'
+end
+```
+
+Vertical is the default (top-down; row widgets and labels stretch to the inner
+width, chips keep their intrinsic width unless `w:` is given).
+`direction: :horizontal` runs left to right. `gap:` and `padding:` (alias
+`pad:`) are pixels. Omit `h:` to let the stack size itself to its content
+(place it with `top:`); `s.slot w:, h:` reserves an arbitrary rect and
+`s.spacer n` leaves a gap. The convenience methods `label`, `tracked`,
+`button`, `chip`, `checkbox`, `bar`, `pips`, `menu` and `panel` both place and
+draw one widget. Returns `{ rect:, items:, direction:, gap:, padding: }` with
+`items` in placement order.
 
 Widgets are pointer- and keyboard/gamepad-navigable: hover a button or focus a
 menu and `:accept` activates it; `:cancel` drops a button's or slider's focus.

@@ -54,42 +54,49 @@ module Console
       end
     end
 
-    # --- text -------------------------------------------------------------
-
-    # A text label. Returns the measured rect.
-    def label(options = {})
-      opts = options.dup
-      x = opts[:x] || 0
-      y = opts[:y] || 0
-      text = opts.delete(:text)
-      text = '' if text.nil?
-      align = opts.delete(:align)
-      if align == :center
-        opts[:anchor_x] = 0.5
-        opts[:anchor_y] = 0.5
-      end
-      draw.text text.to_s, opts.merge(x: x, y: y)
+    # Default interactive height, from the Style target token. A cart can
+    # tighten every control with Style.configure(target: { pointer: ... }).
+    def control_height(fallback = 36)
+      target = Style.get(:target)
+      return fallback unless target.is_a?(Hash)
+      target[:pointer] || fallback
     end
 
-    # A label with a solid plate behind it, for HUD counters over a busy
-    # background.
+    # Resolve a widget's corner radius: explicit option, else the Style token.
+    def widget_radius(opts, fallback = nil)
+      return opts.delete(:radius) if opts.key?(:radius)
+      fallback.nil? ? Style.get(:radius) : fallback
+    end
+
+    # --- text -------------------------------------------------------------
+
+    # A text label. Returns the measured rect. Passes role:, align:, scale:
+    # and the rest of draw.text's options straight through.
+    def label(options = {})
+      opts = options.dup
+      text = opts.delete(:text)
+      text = '' if text.nil?
+      draw.text text.to_s, opts
+    end
+
+    # A label with a rounded plate behind it, for HUD counters over a busy
+    # background. Honours role:, scale: and the Style radius token.
     def chip(options = {})
       opts = options.dup
       text = opts.delete(:text).to_s
       bg = opts.delete(:bg) || Style.get(:panel_d)
-      pad = opts.delete(:pad) || 6
-      tw, th = draw.measure(text, opts[:size_enum], opts[:size_px],
-                            opts[:font])
+      pad = opts.delete(:pad) || Style.get(:pad)
+      border_color = opts.delete(:border_color) || Style.get(:border)
+      radius = widget_radius(opts)
+      shadow = opts.key?(:shadow) ? opts.delete(:shadow) : false
+      elevation = opts.key?(:elevation) ? opts.delete(:elevation)
+                                           : (shadow ? :mid : nil)
+      tw, th = draw.measure_text(text, opts)
       w = tw + (pad * 2)
       h = th + (pad * 2)
       r = box(opts, w, h)
-      draw.rect r.merge(color: bg)
-      draw.border r.merge(color: Style.get(:border)), 1
-      if r[:w] > 2 && r[:h] > 2
-        draw.rect x: r[:x] + 1, y: r[:y] + r[:h] - 2,
-                  w: r[:w] - 2, h: 1,
-                  color: Style.get(:edge), alpha: 100
-      end
+      draw.panel r.merge(color: bg, border_color: border_color,
+                         radius: radius, elevation: elevation)
       tsp = opts.dup
       tsp.delete :x
       tsp.delete :y
@@ -101,31 +108,36 @@ module Console
     # --- containers -------------------------------------------------------
 
     # A panel with an optional title bar. Returns the inner content rect.
+    #
+    # Surfaces are filled, rounded and elevated from the Style tokens by
+    # default (radius, elevation, surface); pass radius: 0 / shadow: false for
+    # the old flat look. The title accepts role: (or title_role:) and defaults
+    # to the body step of the type ramp.
     def panel(options = {})
       opts = options.dup
-      x = opts[:x] || 0
-      y = opts[:y] || 0
       w = opts.delete(:w) || 0
       h = opts.delete(:h) || 0
       title = opts.delete(:title)
       title_h = opts.delete(:title_h) || 28
       pad = opts.delete(:pad) || Style.get(:pad)
-      color = opts.delete(:color) || Style.get(:panel)
+      color = opts.delete(:color) || Style.get(:surface)
       alpha = opts.delete(:alpha)
-      border_color = opts.delete(:border_color)
+      border_color = opts.delete(:border_color) || Style.get(:border)
       shadow = opts.key?(:shadow) ? opts.delete(:shadow) : Style.get(:shadow)
       accent = opts.delete(:accent)
+      role = opts.delete(:role) || opts.delete(:title_role) || :body
+      radius = widget_radius(opts)
+      elevation = opts.key?(:elevation) ? opts.delete(:elevation)
+                                        : (shadow ? :mid : nil)
+      elevation = nil if alpha == 0
       r = box(opts, w, h)
       x = r[:x]
       y = r[:y]
 
-      if shadow && alpha != 0
-        draw.rect x: x + 4, y: y - 6, w: w, h: h, color: :black, alpha: 90
-      end
-
-      # The body is a solid rectangle. Cutting a corner out of it leaves a
-      # hole, and the picture behind shows through the notch.
-      draw.panel r.merge(color: color, alpha: alpha, border_color: border_color)
+      # The body is a 9-slice rounded surface; no corner is cut out of it.
+      draw.panel r.merge(color: color, alpha: alpha,
+                         border_color: border_color,
+                         radius: radius, elevation: elevation)
 
       top = y + h
       if title
@@ -145,7 +157,8 @@ module Console
         end
         tx = x + pad + (accent == false ? 0 : 6)
         draw.text title, x: tx, y: top - (title_h / 2.0),
-                  anchor_y: 0.5, color: Style.get(:text), alpha: alpha
+                  anchor_y: 0.5, color: Style.get(:on_surface),
+                  alpha: alpha, role: role
         draw.rect x: x, y: top - title_h, w: w, h: 1,
                   color: Style.get(:border), alpha: alpha
         top -= title_h
@@ -180,6 +193,7 @@ module Console
       show_text = opts.delete(:text)
       show_counts = opts.delete(:show_counts)
       border = opts.delete(:border)
+      role = opts.delete(:role)
 
       r = box(opts, w, h)
       x = r[:x]
@@ -189,7 +203,9 @@ module Console
       if show_text
         caption = show_text.is_a?(Symbol) ? show_text.to_s : show_text
         caption = "#{value}/#{max} #{caption}" if show_counts
-        tw, th = draw.measure(caption)
+        mspec = {}
+        mspec[:role] = role if role
+        tw, th = draw.measure_text(caption, mspec)
         pw = tw + 12
         ph = th + 6
         pw = w if pw > w
@@ -198,7 +214,8 @@ module Console
         py = y + ((h - ph) / 2.0)
         draw.rect x: px, y: py, w: pw, h: ph, color: Style.get(:panel_d)
         draw.text caption, x: px + (pw / 2.0), y: py + (ph / 2.0),
-                  anchor_x: 0.5, anchor_y: 0.5, color: Style.get(:text)
+                  anchor_x: 0.5, anchor_y: 0.5, color: Style.get(:text),
+                  role: role
       end
 
       { rect: r, fill: fill, perc: Geom.perc(value, max), max: max,
@@ -250,6 +267,7 @@ module Console
       step = opts.delete(:step) || 5
       key = opts.delete(:key)
       color = opts.delete(:color) || Style.get(:accent)
+      role = opts.delete(:role)
 
       r = box(opts, w, h)
       x = r[:x]
@@ -325,7 +343,7 @@ module Console
                                               : Style.get(:border))), 1
       end
       draw.text value.to_s, x: x + w + 8, y: y + (h / 2.0), anchor_y: 0.5,
-                color: Style.get(:muted)
+                color: Style.get(:muted), role: role
 
       { rect: track_rect, value: value, min: min, max: max,
         focused: focused, perc: perc, changed: changed }
@@ -340,7 +358,7 @@ module Console
       x = opts[:x] || 0
       y = opts[:y] || 0
       w = opts.delete(:w) || 120
-      h = opts.delete(:h) || 36
+      h = opts.delete(:h) || control_height
       text = opts.delete(:text) || ''
       id = opts.delete(:id) || text
       on_click = opts.delete(:on_click)
@@ -360,6 +378,10 @@ module Console
       text_color = opts.delete(:text_color)
       atc_given = opts.key?(:active_text_color)
       active_text_color = opts.delete(:active_text_color) || :dark
+      role = opts.delete(:role) || :body
+      sub_role = opts.delete(:sub_role)
+      radius = widget_radius(opts)
+      elevation = opts.key?(:elevation) ? opts.delete(:elevation) : nil
 
       r = box(opts, w, h)
       x = r[:x]
@@ -430,15 +452,19 @@ module Console
                 Style.get(:muted)
               end
 
-      if shadow && !disabled
-        draw.rect x: x + 4, y: y - 6, w: w, h: h, color: :black, alpha: 80
-      end
-      draw.rect r.merge(color: bg)
-      if !disabled && w > 2 && h > 2
-        draw.rect x: x + 1, y: y + h - 2, w: w - 2, h: 1,
-                  color: Style.get(:edge), alpha: 100
-      end
-      # An accent bar on the left, and a lit rule along the top.
+      border_c = if disabled
+                   Palette.to_hash(Style.get(:border), 130)
+                 elsif lit && accent
+                   accent
+                 else
+                   Style.get(:border)
+                 end
+      elev = if shadow && !disabled
+               elevation.nil? ? :mid : elevation
+             end
+      draw.panel r.merge(color: bg, border_color: border_c,
+                         radius: radius, elevation: elev)
+      # An accent bar on the left.
       if lit && accent && w > 6
         my = h >= 12 ? 4 : 2
         mh = h - (my * 2)
@@ -447,17 +473,11 @@ module Console
           draw.rect x: x + 3, y: y + my, w: mw, h: mh, color: accent
         end
       end
-      if disabled
-        draw.border r.merge(color: Style.get(:border), alpha: 130), 1
-      elsif lit && accent
-        draw.border r.merge(color: accent), 1
-      else
-        draw.border r.merge(color: Style.get(:border)), 1
-      end
 
       # The caption, and a second line under it when there is one.
-      cap_size = sub.nil? ? nil : 20
-      val_w = value.nil? ? 0 : draw.measure(value.to_s, nil, cap_size, nil)[0]
+      cap_spec = { role: role }
+      sub_spec = sub_role ? { role: sub_role } : { size_px: 14 }
+      val_w = value.nil? ? 0 : draw.measure_text(value.to_s, cap_spec)[0]
       zone_l = x + 10
       zone_r = x + w - 12 - (value.nil? ? 0 : val_w + 8)
       zone_r = zone_l + 1 if zone_r < zone_l + 1
@@ -473,8 +493,8 @@ module Console
       if sub.nil?
         cap_y = y + (h / 2.0)
       else
-        cap_m = draw.measure(text.to_s, nil, 20, nil)
-        sub_m = draw.measure(sub.to_s, nil, 14, nil)
+        cap_m = draw.measure_text(text.to_s, cap_spec)
+        sub_m = draw.measure_text(sub.to_s, sub_spec)
         block_h = cap_m[1] + 2 + sub_m[1]
         block_top = y + ((h - block_h) / 2.0) + block_h
         cap_y = block_top - (cap_m[1] / 2.0)
@@ -484,17 +504,18 @@ module Console
         cap_y = y + 2 if cap_y < y + 2
         draw.text sub.to_s, x: (a == :center ? cap_x : zone_l),
                   y: sub_y, anchor_x: (a == :center ? 0.5 : 0.0),
-                  color: sub_c, size_px: 14
+                  color: sub_c, size_px: sub_spec[:size_px],
+                  role: sub_role
       end
       draw.text text, x: cap_x, y: cap_y,
                 anchor_x: cap_ax, anchor_y: 0.5, color: cap_c,
-                size_px: cap_size
+                role: role
 
       # A value on the right, for a row that carries a number.
       unless value.nil?
         draw.text value.to_s, x: x + w - 12, y: cap_y,
                   anchor_x: 1.0, anchor_y: 0.5, color: val_c,
-                  size_px: cap_size
+                  role: role
       end
 
       { rect: r, hovered: hovered, focused: focused, clicked: clicked,
@@ -509,6 +530,8 @@ module Console
       key = opts.delete(:key)
       text = opts.delete(:text) || ''
       size = opts.delete(:box) || 22
+      role = opts.delete(:role) || :body
+      radius = widget_radius(opts, 2)
 
       r = box(opts, size, size)
       x = r[:x]
@@ -520,13 +543,9 @@ module Console
         store[key] = value
       end
       hovered = input.pointer_inside?(r)
-      draw.rect r.merge(color: Style.get(:panel_d))
-      bt = size.to_i
-      if bt > 0
-        draw.border r.merge(color: (hovered ? Style.get(:accent)
-                                            : Style.get(:border))),
-                   bt < 2 ? bt : 2
-      end
+      border_c = hovered ? Style.get(:accent) : Style.get(:border)
+      draw.panel r.merge(color: Style.get(:panel_d), border_color: border_c,
+                         radius: radius, elevation: nil)
       if value
         inset = size >= 16 ? 4 : 2
         sq = Geom.inset(r, inset)
@@ -544,7 +563,8 @@ module Console
           end
         end
       end
-      draw.text text, x: x + size + 10, y: y + (size / 2.0), anchor_y: 0.5
+      draw.text text, x: x + size + 10, y: y + (size / 2.0), anchor_y: 0.5,
+                role: role
       { rect: r, value: value, changed: clicked }
     end
 
@@ -561,9 +581,12 @@ module Console
       row_h = opts.delete(:row_h) || Style.get(:row_h)
       gap = opts.delete(:gap) || Style.get(:row_gap)
       key = opts.delete(:key) || 'menu'
-      color = opts.delete(:color) || Style.get(:panel)
+      color = opts.delete(:color) || Style.get(:surface)
       active_color = opts.delete(:active_color) || Style.get(:accent)
       on_select = opts.delete(:on_select)
+      role = opts.delete(:role) || :body
+      radius = widget_radius(opts)
+      elevation = opts.key?(:elevation) ? opts.delete(:elevation) : nil
 
       index = store["menu_index_#{key}"] || opts.delete(:selected) || 0
       index = 0 if index < 0
@@ -612,13 +635,17 @@ module Console
 
       rects.each_with_index do |cell, i|
         selected = i == index
-        draw.rect cell.merge(color: (selected ? active_color : color))
-        draw.border cell.merge(color: Style.get(:border)), 1 unless selected
+        cell_border = selected ? active_color : Style.get(:border)
+        draw.panel cell.merge(color: (selected ? active_color : color),
+                              border_color: cell_border,
+                              radius: radius,
+                              elevation: (selected ? elevation : nil))
         draw.text items[i].to_s,
                   x: cell[:x] + (cell[:w] / 2.0),
                   y: cell[:y] + (cell[:h] / 2.0),
                   anchor_x: 0.5, anchor_y: 0.5,
-                  color: (selected ? :dark : Style.get(:text))
+                  color: (selected ? :dark : Style.get(:on_surface)),
+                  role: role
       end
 
       { index: index, clicked: clicked, items: rects, labels: items,
@@ -664,12 +691,17 @@ module Console
       bar_h = opts.delete(:bar_h) || 6
       size = opts.delete(:size)
       value_size = opts.delete(:value_size)
+      role = opts.delete(:role)
+      caption_role = opts.delete(:caption_role) || role
+      value_role = opts.delete(:value_role) || role
 
       label_spec = { x: x, y: y, color: label_color }
       label_spec[:size_px] = size if size
+      label_spec[:role] = caption_role if caption_role
       draw.text caption, label_spec
       value_spec = { x: x + w, y: y, anchor_x: 1.0, color: value_color }
       value_spec[:size_px] = value_size if value_size
+      value_spec[:role] = value_role if value_role
       draw.text value.to_s, value_spec
 
       bar_y = y - bar_h - 6
@@ -685,6 +717,229 @@ module Console
       { x: x, y: bar_y, w: w, h: bar_h }
     end
 
+
+    # A layout container that places children one after another.
+    #
+    #   ui.stack x: 40, top: 80, w: 320, h: 200,
+    #            direction: :vertical, gap: 8, padding: 16 do |s|
+    #     s.label  text: 'STATS', role: :heading
+    #     s.bar    value: hp, max: max_hp, show_text: 'HP'
+    #     s.button text: 'CONTINUE', id: 'continue'
+    #   end
+    #
+    # Vertical stacks run top-down and stretch row widgets (button, checkbox,
+    # bar, pips, menu, panel) and labels to the inner width; chips keep their
+    # intrinsic width unless `w:` is given. Horizontal stacks run
+    # left-to-right and stretch children to the inner height. `padding:`
+    # (alias `pad:`) insets the content on every side and
+    # `gap:` separates consecutive slots. Omit `h:` to let the stack size
+    # itself to its content. Returns { rect:, items:, direction:, gap:,
+    # padding: } where items are the child rects in placement order.
+    #
+    # Inside the block, `slot w:, h:` lays out an arbitrary rect; the
+    # convenience methods (label, button, chip, checkbox, bar, pips, menu,
+    # tracked, panel) lay out and draw one widget in a single call.
+    def stack(options = {})
+      opts = options.dup
+      s = Stack.new(self, opts)
+      yield s if block_given?
+      { rect: s.container_rect, items: s.items,
+        direction: s.direction, gap: s.gap, padding: s.padding }
+    end
+
+    # The cursor for UI#stack. One instance per stack call; it owns the
+    # direction, padding, gap and running cursor.
+    class Stack
+      attr_reader :ui, :items, :direction, :gap, :padding
+
+      def initialize(ui, opts)
+        @ui = ui
+        @direction = (opts[:direction] || :vertical).to_sym
+        @gap = (opts[:gap] || 0).to_f
+        @padding = (opts[:padding] || opts[:pad] || 0).to_f
+        grid = ui.console.args.grid
+        @x = (opts[:x] || 0).to_f
+        @w = (opts[:w] || grid.w).to_f
+        @given_h = opts[:h]
+        @top_y = if @given_h
+                   r = ui.box(opts, @w, @given_h)
+                   r[:y] + r[:h]
+                 elsif opts[:top]
+                   grid.h - opts[:top]
+                 elsif opts[:y]
+                   opts[:y]
+                 else
+                   grid.h
+                 end
+        @top_y = @top_y.to_f
+        @inner_x = @x + @padding
+        @inner_w = @w - (@padding * 2)
+        @inner_h = @given_h ? @given_h.to_f - (@padding * 2) : nil
+        @items = []
+        if horizontal?
+          @cursor = @inner_x
+          @max_h = 0.0
+        else
+          @cursor = @top_y - @padding
+          @min_bottom = @cursor
+        end
+      end
+
+      def horizontal?
+        @direction == :horizontal
+      end
+
+      def vertical?
+        !horizontal?
+      end
+
+      # Reserve the next child rect. Vertical stacks default width to the
+      # inner width; horizontal stacks default height to the inner height.
+      def slot(options = {})
+        opts = options || {}
+        if horizontal?
+          cw = opts[:w].nil? ? @inner_w : opts[:w].to_f
+          ch = opts[:h].nil? ? (@inner_h || 0.0) : opts[:h].to_f
+          r = { x: @cursor, y: @top_y - @padding - ch, w: cw, h: ch }
+          @cursor += cw + @gap
+          @max_h = ch if ch > @max_h
+        else
+          cw = opts[:w].nil? ? @inner_w : opts[:w].to_f
+          ch = opts[:h].nil? ? 0.0 : opts[:h].to_f
+          r = { x: @inner_x, y: @cursor - ch, w: cw, h: ch }
+          @cursor = r[:y] - @gap
+          @min_bottom = r[:y] if r[:y] < @min_bottom
+        end
+        @items << r
+        r
+      end
+
+      def next_rect(options = {})
+        slot(options)
+      end
+
+      # Leave `size` pixels of empty space in the flow.
+      def spacer(amount = nil)
+        size = if amount.is_a?(Hash)
+                 (amount[:size] || amount[:h] || amount[:w] || 8).to_f
+               elsif amount.nil?
+                 8.0
+               else
+                 amount.to_f
+               end
+        if horizontal?
+          @cursor += size
+        else
+          @cursor -= size
+          @min_bottom = @cursor if @cursor < @min_bottom
+        end
+        size
+      end
+
+      def container_rect
+        h = if @given_h
+              @given_h.to_f
+            elsif horizontal?
+              @padding * 2 + @max_h
+            elsif @items.empty? && @min_bottom == @top_y - @padding &&
+                  @cursor == @top_y - @padding
+              @padding * 2
+            else
+              @top_y - @min_bottom + @padding
+            end
+        { x: @x, y: @top_y - h, w: @w, h: h }
+      end
+
+      def label(options = {})
+        opts = options.dup
+        h = opts[:h] || @ui.draw.measure_text(opts[:text].to_s, opts)[1]
+        w = opts[:w]
+        r = slot(w: w, h: h)
+        opts.delete :h
+        opts.delete :w
+        @ui.label opts.merge(x: r[:x], y: r[:y])
+      end
+
+      def tracked(options = {})
+        opts = options.dup
+        h = opts[:h] || @ui.draw.measure_text(opts[:text].to_s, opts)[1]
+        w = opts[:w]
+        r = slot(w: w, h: h)
+        opts.delete :h
+        opts.delete :w
+        @ui.tracked opts.merge(x: r[:x], y: r[:y])
+      end
+
+      def button(options = {})
+        opts = options.dup
+        h = opts[:h] || @ui.control_height
+        w = opts[:w] || @inner_w
+        r = slot(w: w, h: h)
+        @ui.button opts.merge(x: r[:x], y: r[:y], w: r[:w], h: r[:h])
+      end
+
+      def chip(options = {})
+        opts = options.dup
+        text = opts[:text].to_s
+        pad = opts[:pad] || Style.get(:pad)
+        tw, th = @ui.draw.measure_text(text, opts)
+        w = opts[:w] || (tw + (pad * 2))
+        h = opts[:h] || (th + (pad * 2))
+        r = slot(w: w, h: h)
+        opts.delete :w
+        opts.delete :h
+        @ui.chip opts.merge(x: r[:x], y: r[:y])
+      end
+
+      def checkbox(options = {})
+        opts = options.dup
+        size = opts[:box] || 22
+        h = opts[:h] || size
+        w = opts[:w] || @inner_w
+        r = slot(w: w, h: h)
+        opts.delete :w
+        opts.delete :h
+        @ui.checkbox opts.merge(x: r[:x], y: r[:y])
+      end
+
+      def bar(options = {})
+        opts = options.dup
+        w = opts[:w] || @inner_w
+        h = opts[:h] || 18
+        r = slot(w: w, h: h)
+        @ui.bar opts.merge(x: r[:x], y: r[:y], w: r[:w], h: r[:h])
+      end
+
+      def pips(options = {})
+        opts = options.dup
+        w = opts[:w] || @inner_w
+        h = opts[:h] || 14
+        r = slot(w: w, h: h)
+        @ui.pips opts.merge(x: r[:x], y: r[:y], w: r[:w], h: r[:h])
+      end
+
+      def menu(options = {})
+        opts = options.dup
+        items = opts[:items] || []
+        row_h = opts[:row_h] || Style.get(:row_h)
+        gap = opts[:gap] || Style.get(:row_gap)
+        count = items.size
+        total_h = count > 0 ? (count * (row_h + gap)) - gap : row_h
+        w = opts[:w] || @inner_w
+        r = slot(w: w, h: total_h)
+        opts.delete :h
+        @ui.menu opts.merge(x: r[:x], y: r[:y], w: r[:w])
+      end
+
+      def panel(options = {})
+        opts = options.dup
+        w = opts[:w] || @inner_w
+        h = opts[:h] || 0
+        r = slot(w: w, h: h)
+        @ui.panel opts.merge(x: r[:x], y: r[:y], w: r[:w], h: r[:h])
+      end
+    end
+
     # --- chrome ----------------------------------------------------------
 
     # The strip across the top of a screen.
@@ -696,6 +951,8 @@ module Console
       opts = options.dup
       items = opts.delete(:items) || []
       money = opts.delete(:money)
+      caption_role = opts.delete(:caption_role) || :caption
+      role = opts.delete(:role)
       x = opts[:x] || 0
       w = opts.delete(:w) || @console.args.grid.w
       h = opts.delete(:h) || 44
@@ -719,20 +976,28 @@ module Console
         value = item[1].to_s
         color = item[2] || Style.get(:text)
         lw = draw.tracked(caption, x: cx, y: y + (h / 2.0), anchor_y: 0.5,
-                          color: Style.get(:muted), size_px: 12)[:w]
-        vw = draw.measure(value)[0]
+                          color: Style.get(:muted),
+                          role: caption_role)[:w]
+        mspec = {}
+        mspec[:role] = role if role
+        vw = draw.measure_text(value, mspec)[0]
         draw.text value, x: cx + lw + 10, y: y + (h / 2.0), anchor_y: 0.5,
-                  color: color
+                  color: color, role: role
         cx += lw + 10 + vw + 26
       end
 
       unless money.nil?
         money_text = money.to_s + ' CR'
-        mtw, mth = draw.measure(money_text)
+        mspec = {}
+        mspec[:role] = role if role
+        mtw, mth = draw.measure_text(money_text, mspec)
         chip_w = mtw + 12
         chip_h = mth + 12
-        chip x: x + w - 20 - chip_w, y: y + ((h - chip_h) / 2.0),
-             text: money_text, color: Style.get(:accent2)
+        chip_opts = { x: x + w - 20 - chip_w,
+                      y: y + ((h - chip_h) / 2.0),
+                      text: money_text, color: Style.get(:accent2) }
+        chip_opts[:role] = role if role
+        chip chip_opts
       end
       { x: x, y: y, w: w, h: h }
     end
@@ -837,9 +1102,13 @@ module Console
       w = opts.delete(:w) || 420
       h = opts.delete(:h) || 300
       dim = opts.key?(:dim) ? opts.delete(:dim) : true
-      color = opts.delete(:color) || Style.get(:panel)
+      color = opts.delete(:color) || Style.get(:surface)
       alpha = opts.delete(:alpha)
       shadow = opts.key?(:shadow) ? opts.delete(:shadow) : Style.get(:shadow)
+      radius = widget_radius(opts)
+      elevation = opts.key?(:elevation) ? opts.delete(:elevation)
+                                        : (shadow ? :mid : nil)
+      elevation = nil if alpha == 0
       if dim
         draw.rect x: 0, y: 0, w: grid.w, h: grid.h, color: :black,
                   alpha: opts.delete(:dim_alpha) || 170
@@ -847,11 +1116,8 @@ module Console
       r = Geom.place(Geom.screen_rect(grid),
                      x: 0.5, y: 0.5, w: w, h: h,
                      anchor_x: 0.5, anchor_y: 0.5)
-      if shadow && alpha != 0
-        draw.rect x: r[:x] + 4, y: r[:y] - 6, w: r[:w], h: r[:h],
-                  color: :black, alpha: 90
-      end
-      draw.panel r.merge(color: color, alpha: alpha)
+      draw.panel r.merge(color: color, alpha: alpha,
+                         radius: radius, elevation: elevation)
       r
     end
   end

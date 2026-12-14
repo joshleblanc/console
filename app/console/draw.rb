@@ -13,15 +13,39 @@
 #     draw.panel place: { x: 0.5, y: 0.5, w: 200, h: 40,
 #                         anchor_x: 0.5, anchor_y: 0.5 }
 #   end
+#
+# LAYERING: every primitive a draw call produces is written into
+# `args.outputs.primitives` in call order, with an explicit primitive_marker.
+# DragonRuby renders that collection first-in, first-out between its own
+# dedicated layers, so a panel drawn after a line covers it, and a scrim drawn
+# after a board dims it. Nothing here writes outputs.labels/lines/borders --
+# mixing the two would put every label above every panel again.
 module Console
   class Draw
     attr_reader :args
     attr_accessor :camera
 
+    SPRITE_EXTRA_KEYS = %i[angle angle_anchor_x angle_anchor_y
+                           flip_horizontally flip_vertically
+                           blendmode_enum blendmode scale_quality_enum
+                           tile_x tile_y tile_w tile_h
+                           source_x source_y source_w source_h
+                           source_x2 source_y2 source_x3 source_y3
+                           x2 y2 x3 y3
+                           z a r g b].freeze
+
+    class << self
+      def next_texture_name(prefix)
+        @texture_seq = (@texture_seq || 0) + 1
+        :"console_#{prefix}_#{@texture_seq}"
+      end
+    end
+
     def initialize(args)
       @args = args
       @bounds_stack = []
       @camera = nil
+      @textures = {}
     end
 
     def outputs
@@ -136,13 +160,15 @@ module Console
         h: r[:h] * zoom }
     end
 
+    # A point through the camera: a zero-size rect transforms like a point.
+    def transform_point(x, y)
+      p = transform({ x: x, y: y, w: 0, h: 0 })
+      [p[:x], p[:y]]
+    end
+
     # --- primitives ------------------------------------------------------
 
     # A filled rectangle.
-    #
-    # DragonRuby 7.21 deprecates `outputs.solids` in favour of a sprite whose
-    # path is :solid, so that is what we emit -- same pixels, one collection,
-    # and solids share the sprite pipeline's texture caching.
     def rect(spec = {})
       color = spec[:color] || :white
       alpha = spec[:alpha]
@@ -156,58 +182,78 @@ module Console
       emit_border resolve(strip_color(spec)), color, alpha, thickness
     end
 
-    # A panel: filled background, a 1px border, and a lighter top edge.
+    # A panel: a filled surface with a 1px border and a lighter top edge.
     #
     # `radius:` rounds the corners and `elevation:` drops a shadow behind it.
-    # Both are off by default -- a sharp, flat panel is what every existing
-    # cart draws -- but they are how a panel stops looking like an outline and
-    # starts looking like a surface (see CART_STYLE.md):
+    # A rounded surface is a cached 9-slice texture drawn as at most nine
+    # sprites (corners, stretched edges, centre); colours for fill, border and
+    # top highlight are baked into that texture, so a panel is one call and
+    # nine sprites regardless of how big it is.
     #
     #   draw.panel x: 40, y: 40, w: 320, h: 200,
     #              radius: Style.get(:radius), elevation: :mid
     #
-    # Radius and elevation both come from Style, so a theme can decide that a
-    # cart's cards are tight and flat without a single call changing.
+    # `outline: true` (or `fill: false`) draws the rounded stroke alone --
+    # no fill, no top highlight, no shadow. With a radius the stroke follows
+    # the same rounded 9-slice shape, never a square hairline around it:
+    #
+    #   draw.panel x: 40, y: 40, w: 320, h: 200,
+    #              radius: Style.get(:radius), outline: true,
+    #              color: Style.get(:accent)
     def panel(spec = {})
       color = spec[:color] || Style.get(:panel)
       alpha = spec[:alpha]
       border_color = spec[:border_color] || Style.get(:border)
       radius = (spec[:radius] || 0).to_i
       elevation = spec[:elevation]
+      outline = spec[:outline] || (spec.key?(:fill) && spec[:fill] == false)
       r = resolve spec
+      return r if alpha == 0
+
+      if outline
+        thickness = (spec[:thickness] || spec[:border_thickness] || 1).to_i
+        thickness = 1 if thickness < 1
+        stroke_color = spec[:border_color] || spec[:color] || Style.get(:border)
+        if radius > 0 && r[:w] > 2 && r[:h] > 2
+          stroke_rgba = rgba_of(stroke_color, alpha)
+          unless rounded_surface(r, radius, nil, nil, stroke_rgba, nil,
+                                 thickness, true)
+            emit_border r, stroke_color, alpha, thickness
+          end
+        else
+          emit_border r, stroke_color, alpha, thickness
+        end
+        return r
+      end
 
       # The shadow goes down first: everything the panel draws sits on top.
       drop_shadow r, radius, elevation
 
-      if radius > 0
-        # The outline is the panel's own rounded shape, and the fill sits one
-        # pixel inside it -- the same place a sharp panel's border sits, so a
-        # rounded panel is never bigger than the rect it was asked for.
-        emit_rounded r, radius, border_color, alpha
-        if r[:w] > 2 && r[:h] > 2
-          emit_rounded expand_rect(r, -1), radius - 1, color, alpha
+      if radius > 0 && r[:w] > 2 && r[:h] > 2
+        fill_rgba = rgba_of(color, alpha)
+        border_rgba = rgba_of(border_color, alpha)
+        edge_rgba = rgba_of(Style.get(:edge), alpha ? [alpha, 100].min : 100)
+        unless rounded_surface(r, radius, fill_rgba, border_rgba, nil,
+                               edge_rgba, 1, false)
+          emit_rect r, color, alpha
+          emit_border r, border_color, alpha
+          emit_panel_highlight r, radius, alpha
         end
       else
         emit_rect r, color, alpha
         emit_border r, border_color, alpha
-      end
-
-      # A 1px highlight along the top inside edge: the detail that reads as
-      # "lit from above" rather than as a flat fill.
-      if r[:w] > 2 && r[:h] > 2
-        edge_alpha = alpha ? [alpha, 100].min : 100
-        inset = radius > 0 ? radius : 1
-        hw = r[:w] - (inset * 2)
-        if hw > 0
-          emit_rect({ x: r[:x] + inset, y: r[:y] + r[:h] - 2, w: hw, h: 1 },
-                    Style.get(:edge), edge_alpha)
-        end
+        emit_panel_highlight r, radius, alpha
       end
       r
     end
 
     # Draw a sprite. If w/h are omitted the texture's natural size is used,
     # which is what you want for pixel-art.
+    #
+    # A sprite can also be a triangle: pass `x2:`, `y2:`, `x3:`, `y3:`
+    # (destination vertices) and the triangle is cut from `path`. Source
+    # vertices default to the texture's natural rectangle, or pass
+    # `source_x2:/source_y2:/source_x3:/source_y3:` explicitly.
     def sprite(spec = {})
       path = spec[:path]
       crop = nil
@@ -226,6 +272,8 @@ module Console
         path = Assets.resolve path
       end
       spec = apply_crop spec, crop
+      return emit_triangle_sprite(spec, path) if triangle_spec?(spec)
+
       color = spec[:color]
       alpha = spec[:alpha]
       natural = natural_size(path, spec[:w], spec[:h])
@@ -236,7 +284,7 @@ module Console
       elsif alpha
         prim = prim.merge(Palette.to_hash(:white, alpha))
       end
-      outputs.sprites << apply_sprite_extras(prim, spec)
+      emit(apply_sprite_extras(prim, spec), :sprite)
       r
     end
 
@@ -299,6 +347,34 @@ module Console
       sprite s
     end
 
+    # Emit an already-built primitive into the ordered layer.
+    #
+    # A raw sprite path is resolved exactly like draw.sprite's: a String is
+    # cart-relative, a registered name is looked up, and a path that does not
+    # exist warns through Console.warn and is skipped instead of rendering the
+    # engine's red missing-texture box. `primitive_marker` is filled in when
+    # absent (text: -> :label, path: -> :sprite, x2/y2: -> :line, else :solid).
+    #
+    #   draw.raw { x: 10, y: 10, w: 40, h: 40, path: 'sprites/star.png' }
+    #   draw.raw x: 0, y: 0, w: 20, h: 20, path: :star, r: 255, g: 80, b: 80
+    #   draw.raw x: 0, y: 0, w: 20, h: 20, primitive_marker: :border
+    def raw(prim)
+      unless prim.is_a?(Hash)
+        outputs.primitives << prim
+        return prim
+      end
+      p = {}
+      prim.each { |k, v| p[k] = v }
+      if p.key?(:path)
+        resolved = resolve_raw_path(p[:path])
+        return nil if resolved.nil?
+        p[:path] = resolved
+      end
+      p[:primitive_marker] = infer_marker(p) unless p[:primitive_marker]
+      outputs.primitives << p
+      p
+    end
+
     # Text. Returns the visual rect the text occupies, positioned in screen
     # space, so callers can lay out or hit-test without re-measuring.
     #
@@ -308,33 +384,42 @@ module Console
     #   draw.text 'PAUSED', x: 640, y: 360, role: :display, align: :center
     #   draw.text 'hull',   x: 40,  y: 690, role: :body
     #
+    # `align:` is horizontal only -- :left, :center or :right map to
+    # anchor_x 0.0 / 0.5 / 1.0 and never move the baseline, for tracked text
+    # as well as ordinary labels. An explicit `anchor_x:` wins over align;
+    # `anchor_y:` is independent and defaults to 0.0.
+    #
+    # `scale:` multiplies the chosen size (role or size_px) and its tracking,
+    # so a pulse keeps the role in charge of the base size:
+    #
+    #   draw.text 'LIT', x: 100, y: 80, role: :heading, scale: 1.35
+    #
     # A role supplies size_px and letter spacing; an explicit size_px, size_enum
-    # or track: still wins over it. The face comes from Style.get(:font) --
-    # the bundled proportional font.ttf -- unless the caller passes font:.
+    # or track: still wins over it. The face comes from Style.get(:font) -- the
+    # bundled proportional font.ttf -- unless the caller passes font:.
     def text(str, spec = {})
       color = spec[:color] || Style.get(:text)
       alpha = spec[:alpha]
-      role = spec[:role]
-      ramp = role ? Style.type(role) : nil
-      size_enum = spec[:size_enum]
-      size_px = spec[:size_px] || (ramp ? ramp[:px] : nil)
-      font = spec[:font] || Style.get(:font)
-      track = spec.key?(:track) ? spec[:track] : (ramp ? ramp[:track] : 0)
-      align = spec[:align]
-      ax = spec[:anchor_x] || (align == :center ? 0.5 : nil)
-      ay = spec[:anchor_y] || (align == :center ? 0.5 : nil)
+      m = text_metrics(str, spec)
       str = str.to_s
+      ax, ay = resolve_anchor(spec)
 
       # Letter-spaced text is drawn glyph by glyph, which tracked already does.
       # Tracking is what makes a caption read as furniture rather than as a
       # stray sentence, so a role can ask for it.
-      if track.to_i > 0
-        return tracked(str, spec.merge(size_enum: size_enum, size_px: size_px,
-                                       font: font, color: color,
-                                       spacing: track.to_i))
+      if m[:track].to_f > 0 || spec[:spacing]
+        merged = spec.merge(size_enum: m[:size_enum],
+                            size_px: m[:size_px],
+                            font: m[:font],
+                            color: color,
+                            alpha: alpha,
+                            spacing: m[:track].to_f > 0 ? m[:track] : spec[:spacing],
+                            scale: 1.0,
+                            track: 0)
+        return tracked(str, merged)
       end
 
-      tw, th = measure(str, size_enum, size_px, font)
+      tw, th = measure_raw(str, m[:size_enum], m[:size_px], m[:font])
 
       box = strip_color(spec).merge(w: tw, h: th)
       # Resolve the anchor point itself. DragonRuby positions a label relative
@@ -344,19 +429,42 @@ module Console
       box.delete :anchor_x
       box.delete :anchor_y
       pt = resolve box
-      lab_ax = ax || 0.0
-      lab_ay = ay || 0.0
 
       label = { x: pt[:x], y: pt[:y], text: str,
-                anchor_x: lab_ax, anchor_y: lab_ay }
+                anchor_x: ax, anchor_y: ay }
       label.merge!(Palette.to_hash(color, alpha))
-      label[:size_enum] = size_enum if size_enum
-      label[:size_px] = size_px if size_px
-      label[:font] = font if font
-      outputs.labels << label
+      label[:size_enum] = m[:size_enum] if m[:size_enum]
+      label[:size_px] = m[:size_px] if m[:size_px]
+      label[:font] = m[:font] if m[:font]
+      emit(label, :label)
 
-      { x: pt[:x] - (tw * lab_ax), y: pt[:y] - (th * lab_ay),
+      { x: pt[:x] - (tw * ax), y: pt[:y] - (th * ay),
         w: tw, h: th }
+    end
+
+    # Measure text exactly as draw.text would draw it, honouring role:,
+    # size_px:/size_enum:, font:, track:/spacing: and scale:. Returns [w, h].
+    #
+    #   draw.measure_text 'PAUSED', role: :display
+    #   draw.measure_text 'hull', role: :caption
+    def measure_text(str, spec = {})
+      str = str.to_s
+      m = text_metrics(str, spec)
+      tw, th = measure_raw(str, m[:size_enum], m[:size_px], m[:font])
+      spacing = if spec.key?(:spacing)
+                  spec[:spacing].to_f * m[:scale]
+                else
+                  m[:track].to_f
+                end
+      if spacing > 0 && !str.empty?
+        width = 0.0
+        str.each_char do |ch|
+          width += measure_raw(ch, m[:size_enum], m[:size_px], m[:font])[0]
+        end
+        width += spacing * (str.size - 1)
+        tw = width
+      end
+      [tw, th]
     end
 
     # A line of arbitrary thickness (offset copies along the normal).
@@ -377,29 +485,144 @@ module Console
       dy = y2 - y1
       len = Math.sqrt((dx * dx) + (dy * dy))
       if len == 0.0
-        outputs.lines << { x: x1, y: y1, x2: x2, y2: y2 }.merge(c)
-        return
+        return emit({ x: x1, y: y1, x2: x2, y2: y2 }.merge(c), :line)
       end
       nx = -dy / len
       ny = dx / len
       thickness.times do |i|
         off = i - ((thickness - 1) / 2.0)
-        outputs.lines << { x: x1 + (nx * off), y: y1 + (ny * off),
-                           x2: x2 + (nx * off), y2: y2 + (ny * off) }.merge(c)
+        emit({ x: x1 + (nx * off), y: y1 + (ny * off),
+               x2: x2 + (nx * off), y2: y2 + (ny * off) }.merge(c), :line)
       end
+      nil
     end
 
     # A filled triangle, for any diagonal shape.
     #
     #   draw.triangle [0, 0], [40, 0], [0, 40], :accent
     #
-    # The three points are [x, y] pairs. There is no polygon primitive and
-    # no rounded one, so a diagonal edge is a triangle.
+    # The three points are [x, y] pairs. DragonRuby draws triangles as a
+    # sprite mapped across source coordinates, so this cuts the triangle out of
+    # a runtime-generated flat white texture (no asset file) and tints it.
     def triangle(a, b, c, color = :white, alpha = nil)
-      col = Palette.to_hash color, alpha
-      outputs.sprites << { x: a[0], y: a[1], x2: b[0], y2: b[1],
-                           x3: c[0], y3: c[1], path: :solid }.merge(col)
-      { x: a[0], y: a[1], w: b[0] - a[0], h: b[1] - a[1] }
+      pa = transform_point(a[0], a[1])
+      pb = transform_point(b[0], b[1])
+      pc = transform_point(c[0], c[1])
+      col = Palette.to_hash(color, alpha)
+      col[:a] = 255 if col[:a].nil?
+      prim = {
+        x: pa[0], y: pa[1],
+        x2: pb[0], y2: pb[1],
+        x3: pc[0], y3: pc[1],
+        path: solid_texture,
+        source_x: 0, source_y: 0,
+        source_x2: 16, source_y2: 0,
+        source_x3: 0, source_y3: 16
+      }.merge(col)
+      emit(prim, :sprite)
+      bounds_of_points([pa, pb, pc])
+    end
+
+    # A filled circle or ellipse. `x:`/`y:` is the CENTRE (or use `place:`
+    # with a bounding box). Radius comes from `r:`/`radius:`, or `rx:`/`ry:`
+    # for an ellipse, or `w:`/`h:` as the full bounding size.
+    #
+    #   draw.circle x: 200, y: 120, r: 24, color: :accent
+    #   draw.ellipse x: 200, y: 120, rx: 40, ry: 18, color: :warn, alpha: 180
+    #
+    # The disc is a cached runtime-generated anti-aliased white texture, tinted
+    # through the sprite, so it needs no asset file.
+    def circle(spec = {})
+      color = spec[:color] || :white
+      alpha = spec[:alpha]
+      radius = spec[:r] || spec[:radius]
+      rx = spec[:rx] || radius
+      ry = spec[:ry] || radius
+      rx = (spec[:w] / 2.0) if rx.nil? && spec[:w]
+      ry = (spec[:h] / 2.0) if ry.nil? && spec[:h]
+      rx = ry if rx.nil?
+      ry = rx if ry.nil?
+      rx = rx.nil? ? 0.0 : rx.to_f
+      ry = ry.nil? ? 0.0 : ry.to_f
+
+      if spec[:place]
+        inner = spec[:place]
+        place_spec = spec
+        # With no fractional w/h inside place:, the circle sizes itself: a
+        # top-level w:/h: (absolute pixels) or the radius from r:/rx:/ry:.
+        if inner[:w].nil? && inner[:h].nil?
+          place_spec = spec.merge(w: spec[:w] || (rx * 2.0),
+                                  h: spec[:h] || (ry * 2.0))
+        end
+        box = resolve(place_spec)
+        cx = box[:x] + (box[:w] / 2.0)
+        cy = box[:y] + (box[:h] / 2.0)
+        rx = box[:w] / 2.0
+        ry = box[:h] / 2.0
+      elsif spec[:top]
+        raw_r = resolve_raw({ x: (spec[:x] || 0) - rx, top: spec[:top],
+                              w: rx * 2, h: ry * 2 })
+        box = transform(raw_r)
+        cx = box[:x] + (box[:w] / 2.0)
+        cy = box[:y] + (box[:h] / 2.0)
+        rx = box[:w] / 2.0
+        ry = box[:h] / 2.0
+      else
+        cx = spec[:cx] || spec[:x] || 0.0
+        cy = spec[:cy] || spec[:y] || 0.0
+        raw_r = { x: cx - rx, y: cy - ry, w: rx * 2, h: ry * 2 }
+        box = transform(raw_r)
+        cx = box[:x] + (box[:w] / 2.0)
+        cy = box[:y] + (box[:h] / 2.0)
+        rx = box[:w] / 2.0
+        ry = box[:h] / 2.0
+      end
+      return box if rx <= 0 || ry <= 0
+
+      wi = (rx * 2).round
+      hi = (ry * 2).round
+      wi = 2 if wi < 2
+      hi = 2 if hi < 2
+      # The texture is stretched to the box, so a huge disc never needs a huge
+      # texture; clamp it so an oversized place: cannot stall generation.
+      wi = 256 if wi > 256
+      hi = 256 if hi > 256
+      name = circle_texture(wi, hi)
+      prim = { x: box[:x], y: box[:y], w: box[:w], h: box[:h],
+               path: name, scale_quality_enum: 1 }
+      prim.merge!(Palette.to_hash(color, alpha))
+      emit(prim, :sprite)
+      box
+    end
+
+    # An ellipse is a circle with independent radii.
+    def ellipse(spec = {})
+      circle(spec)
+    end
+
+    # A radial gradient filling `spec` -- no asset file, the falloff is a
+    # cached runtime-generated texture the size of the rect. `from` is the
+    # colour at the centre, `to` at the edge; a nil `to` fades alpha to
+    # transparent so a glow has no hard square corners.
+    #
+    #   draw.radial_gradient({ x: 40, y: 40, w: 160, h: 160 },
+    #                        :accent, nil)
+    #   draw.radial_gradient({ x: 40, y: 40, w: 160, h: 160 },
+    #                        :white, :panel_d)
+    def radial_gradient(spec = {}, from = :white, to = nil)
+      from = spec[:from] if spec.key?(:from)
+      to = spec[:to] if spec.key?(:to)
+      if spec.key?(:color) && !spec.key?(:from)
+        from = spec[:color]
+      end
+      from = :white if from.nil?
+      r = resolve(spec)
+      return r if r[:w] <= 0 || r[:h] <= 0
+      tex = radial_texture(from, to, spec[:alpha])
+      prim = { x: r[:x], y: r[:y], w: r[:w], h: r[:h],
+               path: tex, scale_quality_enum: 1 }
+      emit(prim, :sprite)
+      r
     end
 
     # A vertical gradient, drawn as a stack of bands.
@@ -417,7 +640,7 @@ module Console
         t = steps == 1 ? 1.0 : i.to_f / (steps - 1)
         y = r[:y] + (i * h)
         emit_rect({ x: r[:x], y: y, w: r[:w], h: h + 1 },
-                   mix(from, to, t), spec[:alpha])
+                  mix(from, to, t), spec[:alpha])
       end
       r
     end
@@ -436,47 +659,51 @@ module Console
         t = steps == 1 ? 1.0 : i.to_f / (steps - 1)
         x = r[:x] + (i * w)
         emit_rect({ x: x, y: r[:y], w: w + 1, h: r[:h] },
-                   mix(from, to, t), spec[:alpha])
+                  mix(from, to, t), spec[:alpha])
       end
       r
+    end
+
+    # The width a tracked string will occupy.
+    def tracked_width(str, size_enum = nil, size_px = nil, font = nil, spacing = 2)
+      width = 0.0
+      str.to_s.each_char do |ch|
+        width += measure_raw(ch, size_enum, size_px, font)[0] + spacing
+      end
+      width -= spacing unless str.to_s.empty?
+      width
     end
 
     # Letter-spaced text, drawn one glyph at a time.
     #
     #   draw.tracked 'STATUS', x: 24, y: 700, size_px: 14, spacing: 3
     #
-    # Tracked caps read as furniture rather than as a list of strings, which
-    # is most of what separates a designed interface from a debug harness.
-    # Returns the rect the text occupies.
-    # The width a tracked string will occupy.
-    def tracked_width(str, size_enum = nil, size_px = nil, font = nil, spacing = 2)
-      width = 0
-      str.to_s.each_char do |ch|
-        width += measure(ch, size_enum, size_px, font)[0] + spacing
-      end
-      width -= spacing unless str.to_s.empty?
-      width
-    end
-
+    # Honours align:, anchor_x/anchor_y, role:, scale: and font: the same way
+    # draw.text does. Returns the rect the text occupies.
     def tracked(str, spec = {})
       opts = spec.dup
       str = str.to_s
-      spacing = opts.delete(:spacing) || 2
-      size_enum = opts[:size_enum]
-      ramp = opts[:role] ? Style.type(opts[:role]) : nil
-      size_px = opts[:size_px] || (ramp ? ramp[:px] : nil)
-      font = opts[:font] || Style.get(:font)
+      m = text_metrics(str, opts)
+      spacing = if opts.key?(:spacing)
+                  opts[:spacing].to_f * m[:scale]
+                elsif m[:track].to_f > 0
+                  m[:track].to_f
+                else
+                  2.0
+                end
+      size_enum = m[:size_enum]
+      size_px = m[:size_px]
+      font = m[:font]
       color = opts[:color] || Style.get(:text)
       alpha = opts[:alpha]
-      ax = opts[:anchor_x] || 0.0
-      ay = opts[:anchor_y] || 0.0
+      ax, ay = resolve_anchor(opts)
 
-      width = 0
+      width = 0.0
       str.each_char do |ch|
-        width += measure(ch, size_enum, size_px, font)[0] + spacing
+        width += measure_raw(ch, size_enum, size_px, font)[0] + spacing
       end
       width -= spacing unless str.empty?
-      height = measure(str, size_enum, size_px, font)[1]
+      height = measure_raw(str, size_enum, size_px, font)[1]
 
       box = strip_color(opts).merge(w: width, h: height)
       box.delete :anchor_x
@@ -492,8 +719,8 @@ module Console
         label[:size_enum] = size_enum if size_enum
         label[:size_px] = size_px if size_px
         label[:font] = font if font
-        outputs.labels << label
-        cursor += measure(ch, size_enum, size_px, font)[0] + spacing
+        emit(label, :label)
+        cursor += measure_raw(ch, size_enum, size_px, font)[0] + spacing
       end
       { x: start, y: base, w: width, h: height }
     end
@@ -549,6 +776,207 @@ module Console
     # --- measurement -----------------------------------------------------
 
     def measure(str, size_enum = nil, size_px = nil, font = nil)
+      return measure_text(str, size_enum) if size_enum.is_a?(Hash)
+      measure_raw(str, size_enum, size_px, font)
+    end
+
+    def text_rect(str, spec = {})
+      tw, th = measure_text(str, spec)
+      { w: tw, h: th }
+    end
+
+    # Natural pixel size of a texture.
+    def sprite_size(path)
+      natural_size path, nil, nil
+    end
+
+    private
+
+    # Emit a primitive with its marker into the ordered list.
+    def emit(prim, marker)
+      prim[:primitive_marker] = marker
+      outputs.primitives << prim
+      prim
+    end
+
+    # Emit a rect that has ALREADY been resolved (and therefore already has the
+    # camera applied). Primitives that consume another primitive's resolved
+    # output must use these instead of rect/border, which resolve -- and so
+    # transform -- a second time.
+    def emit_rect(r, color, alpha)
+      col = Palette.to_hash(color, alpha)
+      prim = { x: r[:x], y: r[:y], w: r[:w], h: r[:h] }.merge(col)
+      emit(prim, :solid)
+      r
+    end
+
+    def emit_border(r, color, alpha = nil, thickness = 1)
+      thickness = thickness.to_i
+      thickness = 1 if thickness < 1
+      col = Palette.to_hash(color, alpha)
+      thickness.times do |i|
+        w = r[:w] - (i * 2)
+        h = r[:h] - (i * 2)
+        next if w < 0 || h < 0
+        emit({ x: r[:x] + i, y: r[:y] + i, w: w, h: h }.merge(col), :border)
+      end
+      r
+    end
+
+    def emit_panel_highlight(r, radius, alpha)
+      return unless r[:w] > 2 && r[:h] > 2
+      edge_alpha = alpha ? [alpha, 100].min : 100
+      inset = radius > 0 ? radius : 1
+      hw = r[:w] - (inset * 2)
+      return unless hw > 0
+      emit_rect({ x: r[:x] + inset, y: r[:y] + r[:h] - 2, w: hw, h: 1 },
+                Style.get(:edge), edge_alpha)
+    end
+
+    # --- ordered-primitive helpers ---------------------------------------
+
+    def infer_marker(p)
+      return p[:primitive_marker].to_sym if p[:primitive_marker]
+      return :label if p.key?(:text)
+      if p.key?(:path)
+        return :solid if p[:path] == :solid
+        return :sprite
+      end
+      return :line if p.key?(:x2) || p.key?(:y2)
+      :solid
+    end
+
+    def resolve_raw_path(path)
+      if path.is_a?(Symbol)
+        return path if path == :solid
+        return path if Sprites.generated?(path)
+        if Sprites.exists?(path)
+          return Sprites.path(path)
+        end
+        Console.warn "draw.raw: sprite not found: #{path}" if Console.respond_to?(:warn)
+        return nil
+      end
+      return path unless path.is_a?(String)
+      return path if path.empty? || path.include?('://')
+      resolved = Assets.resolve(path)
+      if DR.stat_file(resolved)
+        resolved
+      else
+        Console.warn "draw.raw: asset not found: #{path}" if Console.respond_to?(:warn)
+        nil
+      end
+    end
+
+    def triangle_spec?(spec)
+      !spec[:x2].nil? && !spec[:y2].nil? && !spec[:x3].nil? && !spec[:y3].nil?
+    end
+
+    def emit_triangle_sprite(spec, path)
+      x0 = spec[:x] || 0.0
+      y0 = spec[:y] || 0.0
+      y0 = @args.grid.h - spec[:top] if spec[:y].nil? && spec[:top]
+      pa = transform_point(x0, y0)
+      pb = transform_point(spec[:x2], spec[:y2])
+      pc = transform_point(spec[:x3], spec[:y3])
+
+      prim = { path: path }
+      color = spec[:color]
+      alpha = spec[:alpha]
+      if color
+        tint = Palette.to_hash(color, alpha)
+        # Triangle rendering reads the per-vertex alpha; a missing :a would
+        # make a tinted triangle invisible instead of opaque.
+        tint[:a] = 255 if tint[:a].nil?
+        prim = prim.merge(tint)
+      elsif alpha
+        prim = prim.merge(Palette.to_hash(:white, alpha))
+      end
+      prim = apply_sprite_extras(prim, spec)
+      prim[:x] = pa[0]
+      prim[:y] = pa[1]
+      prim[:x2] = pb[0]
+      prim[:y2] = pb[1]
+      prim[:x3] = pc[0]
+      prim[:y3] = pc[1]
+
+      unless spec.key?(:source_x2) || spec.key?(:source_x3)
+        nw, nh = natural_size(path, nil, nil)
+        if nw.to_f > 0 && nh.to_f > 0
+          prim[:source_x] = 0 unless spec.key?(:source_x)
+          prim[:source_y] = 0 unless spec.key?(:source_y)
+          prim[:source_x2] = nw
+          prim[:source_y2] = 0
+          prim[:source_x3] = 0
+          prim[:source_y3] = nh
+        end
+      end
+      emit(prim, :sprite)
+      bounds_of_points([pa, pb, pc])
+    end
+
+    def bounds_of_points(pts)
+      min_x = pts[0][0]
+      max_x = pts[0][0]
+      min_y = pts[0][1]
+      max_y = pts[0][1]
+      pts.each do |pt|
+        min_x = pt[0] if pt[0] < min_x
+        max_x = pt[0] if pt[0] > max_x
+        min_y = pt[1] if pt[1] < min_y
+        max_y = pt[1] if pt[1] > max_y
+      end
+      { x: min_x, y: min_y, w: max_x - min_x, h: max_y - min_y }
+    end
+
+    # --- text helpers -----------------------------------------------------
+
+    def resolve_anchor(spec)
+      ax = spec[:anchor_x]
+      if ax.nil?
+        case spec[:align]
+        when :center then ax = 0.5
+        when :right then ax = 1.0
+        else ax = 0.0
+        end
+      end
+      ay = spec[:anchor_y]
+      ay = 0.0 if ay.nil?
+      [ax, ay]
+    end
+
+    # Resolve role/scale/size/tracking once, for text, tracked and measurement.
+    def text_metrics(str, spec)
+      scale = (spec[:scale] || 1.0).to_f
+      role = spec[:role]
+      ramp = role ? Style.type(role) : nil
+      size_enum = spec[:size_enum]
+      size_px = spec[:size_px]
+      if size_px.nil? && size_enum.nil? && ramp
+        size_px = ramp[:px]
+      end
+      if scale != 1.0
+        if size_px
+          size_px = size_px.to_f * scale
+        else
+          base_px = 22.0 + ((size_enum || 0).to_f * 2.0)
+          size_px = base_px * scale
+          size_enum = nil
+        end
+      end
+      base_track = if spec.key?(:track)
+                     spec[:track].to_f
+                   elsif ramp
+                     ramp[:track].to_f
+                   else
+                     0.0
+                   end
+      track = base_track * scale
+      font = spec[:font] || Style.get(:font)
+      { size_enum: size_enum, size_px: size_px, font: font,
+        track: track, scale: scale, role: role }
+    end
+
+    def measure_raw(str, size_enum = nil, size_px = nil, font = nil)
       # Measuring has to use the face the label will be drawn in, or a
       # measured box is right for a font nobody can see.
       font = Style.get(:font) if font.nil?
@@ -563,108 +991,200 @@ module Console
       end
     end
 
-    def text_rect(str, spec = {})
-      tw, th = measure(str, spec[:size_enum], spec[:size_px], spec[:font])
-      { w: tw, h: th }
+    # --- surface helpers --------------------------------------------------
+
+    def rgba_of(color, alpha = nil)
+      h = Palette.to_hash(color, alpha)
+      [h[:r].to_i & 255, h[:g].to_i & 255, h[:b].to_i & 255,
+       (h[:a].nil? ? 255 : h[:a].to_i) & 255]
     end
 
-    # Natural pixel size of a texture.
-    def sprite_size(path)
-      natural_size path, nil, nil
-    end
+    # Generate (or fetch) the small rounded surface skin used by 9-slice.
+    # `r_eff` is the corner radius in pixels; the texture is 2r+2 square
+    # (corner, 2px stretchable centre, corner) with fill, border, highlight or
+    # outline stroke baked into its pixels.
+    def skin_texture(r_eff, outline, fill_rgba, border_rgba, stroke_rgba,
+                     edge_rgba, thickness)
+      fill_key = fill_rgba ? fill_rgba.join(',') : '-'
+      border_key = border_rgba ? border_rgba.join(',') : '-'
+      stroke_key = stroke_rgba ? stroke_rgba.join(',') : '-'
+      edge_key = edge_rgba ? edge_rgba.join(',') : '-'
+      key = "skin_#{r_eff}_#{outline ? 1 : 0}_#{thickness}_#{fill_key}_#{border_key}_#{stroke_key}_#{edge_key}"
+      cached = @textures[key]
+      return [cached, (r_eff * 2) + 2] if cached
 
-    private
+      s = (r_eff * 2) + 2
+      name = self.class.next_texture_name('skin')
+      pa = @args.pixel_array(name)
+      pa.width = s
+      pa.height = s
 
-    # Emit a rect that has ALREADY been resolved (and therefore already has the
-    # camera applied). Primitives that consume another primitive's resolved
-    # output must use these instead of rect/border, which resolve -- and so
-    # transform -- a second time.
-    def emit_rect(r, color, alpha)
-      outputs.sprites << r.merge(Palette.to_hash(color, alpha)).merge(path: :solid)
-      r
-    end
-
-    def emit_border(r, color, alpha = nil, thickness = 1)
-      thickness.times do |i|
-        outputs.borders << { x: r[:x] + i,
-                             y: r[:y] + i,
-                             w: r[:w] - (i * 2),
-                             h: r[:h] - (i * 2) }.merge(Palette.to_hash(color, alpha))
-      end
-      r
-    end
-    # A filled rect with rounded corners.
-    #
-    # DragonRuby has no rounded primitive, so the shape is the union of three
-    # rects (a full-height middle, two straight side bands) and one pixel row
-    # per corner pixel, following a quarter circle. A radius-6 panel costs 27
-    # sprites; the alternative -- insetting a rectangle and calling it rounded
-    # -- looks like a bug at every radius.
-    #
-    # The pieces do not overlap, so a translucent panel stays the alpha the
-    # caller asked for instead of doubling up where the shape is assembled.
-    def emit_rounded(r, radius, color, alpha)
-      w = r[:w].to_i
-      h = r[:h].to_i
-      radius = radius.to_i
-      return emit_rect(r, color, alpha) if radius < 1 || w < 2 || h < 2
-      radius = h / 2 if radius > h / 2
-      radius = w / 2 if radius > w / 2
-      radius = radius.to_i
-      return emit_rect(r, color, alpha) if radius < 1
-
-      # The middle column runs the full height, and the two side bands fill
-      # what the corners cut away.
-      emit_rect({ x: r[:x] + radius, y: r[:y], w: w - (radius * 2), h: h },
-                color, alpha)
-      straight_h = h - (radius * 2)
-      if straight_h > 0
-        emit_rect({ x: r[:x], y: r[:y] + radius, w: radius, h: straight_h },
-                  color, alpha)
-        emit_rect({ x: r[:x] + w - radius, y: r[:y] + radius,
-                    w: radius, h: straight_h }, color, alpha)
+      highlight = !outline && !edge_rgba.nil? && !fill_rgba.nil?
+      if highlight
+        blend_a = edge_rgba[3] / 255.0
+        hl_r = (fill_rgba[0] * (1.0 - blend_a)) + (edge_rgba[0] * blend_a)
+        hl_g = (fill_rgba[1] * (1.0 - blend_a)) + (edge_rgba[1] * blend_a)
+        hl_b = (fill_rgba[2] * (1.0 - blend_a)) + (edge_rgba[2] * blend_a)
+        hl_rgb = [hl_r.to_i, hl_g.to_i, hl_b.to_i]
       end
 
-      corner_runs(radius).each do |row, inset|
-        cut = radius - inset
-        next if cut <= 0
-        y_bottom = r[:y] + row
-        y_top = r[:y] + h - row - 1
-        emit_rect({ x: r[:x] + inset, y: y_bottom, w: cut, h: 1 }, color, alpha)
-        emit_rect({ x: r[:x] + w - radius, y: y_bottom, w: cut, h: 1 },
-                  color, alpha)
-        unless y_top == y_bottom
-          emit_rect({ x: r[:x] + inset, y: y_top, w: cut, h: 1 }, color, alpha)
-          emit_rect({ x: r[:x] + w - radius, y: y_top, w: cut, h: 1 },
-                    color, alpha)
+      inset = outline ? 0 : (border_rgba ? thickness : 0)
+      inner_rad = r_eff - inset
+      inner_rad = 0 if inner_rad < 0
+      stroke_inset = thickness
+      stroke_rad = r_eff - thickness
+      stroke_rad = 0 if stroke_rad < 0
+
+      s.times do |py|
+        s.times do |px|
+          value = 0
+          outer_cov = sample_coverage(px, py, s, r_eff, 0, r_eff)
+          if outer_cov > 0.0
+            if outline
+              inner_cov = sample_coverage(px, py, s, stroke_rad,
+                                          stroke_inset, r_eff)
+              cov = outer_cov - inner_cov
+              if cov > 0.0
+                cov = 1.0 if cov > 1.0
+                a = (stroke_rgba[3] * cov).to_i
+                value = Sprites.rgba([stroke_rgba[0], stroke_rgba[1],
+                                      stroke_rgba[2]], a)
+              end
+            else
+              cx = px + 0.5
+              cy = py + 0.5
+              inside_inner = point_in_rounded(cx, cy, inset, inset,
+                                              s - (inset * 2), s - (inset * 2),
+                                              inner_rad)
+              if inside_inner
+                if highlight && py == (s - inset - 1)
+                  value = Sprites.rgba(hl_rgb, fill_rgba[3])
+                else
+                  value = Sprites.rgba([fill_rgba[0], fill_rgba[1],
+                                        fill_rgba[2]], fill_rgba[3])
+                end
+              elsif border_rgba
+                a = (border_rgba[3] * outer_cov).to_i
+                value = Sprites.rgba([border_rgba[0], border_rgba[1],
+                                      border_rgba[2]], a)
+              else
+                a = (fill_rgba[3] * outer_cov).to_i
+                value = Sprites.rgba([fill_rgba[0], fill_rgba[1],
+                                      fill_rgba[2]], a)
+              end
+            end
+          end
+          row = s - 1 - py
+          pa.pixels[(row * s) + px] = value
         end
       end
-      r
+      @textures[key] = name
+      [name, s]
     end
 
-    # [row, inset] pairs for one corner of a radius-r quarter circle, cached
-    # per radius. Row 0 is the outer edge; the inset shrinks to 0 at the middle
-    # of the corner, which is where the straight side band takes over.
-    def corner_runs(radius)
-      @corner_runs ||= {}
-      cached = @corner_runs[radius]
-      return cached if cached
-      runs = []
-      radius.times do |row|
-        dy = radius - row - 0.5
-        inset = radius - Math.sqrt((radius * radius) - (dy * dy))
-        runs << [row, (inset + 0.5).to_i]
+    def point_in_rounded(x, y, x0, y0, w, h, rad)
+      x1 = x0 + w
+      y1 = y0 + h
+      return false if x < x0 || y < y0 || x > x1 || y > y1
+      return true if rad <= 0
+      cx = if x < x0 + rad
+             x0 + rad
+           elsif x > x1 - rad
+             x1 - rad
+           else
+             x
+           end
+      cy = if y < y0 + rad
+             y0 + rad
+           elsif y > y1 - rad
+             y1 - rad
+           else
+             y
+           end
+      dx = x - cx
+      dy = y - cy
+      (dx * dx) + (dy * dy) <= (rad * rad)
+    end
+
+    # 4x4 supersampled coverage of a rounded rect within one texture pixel.
+    def sample_coverage(px, py, s, rad, inset, unused)
+      hits = 0
+      ox = 0.25
+      oy = 0.25
+      2.times do |ix|
+        2.times do |iy|
+          x = px + ox + (ix * 0.5)
+          y = py + oy + (iy * 0.5)
+          hits += 1 if point_in_rounded(x, y, inset, inset,
+                                        s - (inset * 2), s - (inset * 2), rad)
+        end
       end
-      @corner_runs[radius] = runs
+      hits / 4.0
     end
 
-    # Drop a shadow behind a panel. `elevation` is :low, :mid, :high -- pixels
-    # from the elevation token -- or a number of pixels.
+    # Draw a rounded surface as a 9-slice of the cached skin texture: nine
+    # non-overlapping sprites (four corners, four stretched edges, centre).
+    def rounded_surface(r, radius, fill_rgba, border_rgba, stroke_rgba,
+                        edge_rgba, thickness, outline)
+      w = r[:w]
+      h = r[:h]
+      return false if w <= 1 || h <= 1
+      r_eff = radius.to_i
+      half_w = (w / 2.0).to_i
+      half_h = (h / 2.0).to_i
+      r_eff = half_w if r_eff > half_w
+      r_eff = half_h if r_eff > half_h
+      return false if r_eff < 1
+      tex, s = skin_texture(r_eff, outline, fill_rgba, border_rgba,
+                            stroke_rgba, edge_rgba, thickness)
+      emit_9slice(r, tex, s, r_eff)
+      true
+    end
+
+    def emit_9slice(r, tex, s, r_eff)
+      x = r[:x]
+      y = r[:y]
+      w = r[:w]
+      h = r[:h]
+      mid_w = w - (r_eff * 2)
+      mid_h = h - (r_eff * 2)
+      xs = [
+        [x, 0, r_eff, r_eff],
+        [x + r_eff, r_eff, 2, mid_w],
+        [x + w - r_eff, r_eff + 2, r_eff, r_eff]
+      ]
+      ys = [
+        [y, 0, r_eff, r_eff],
+        [y + r_eff, r_eff, 2, mid_h],
+        [y + h - r_eff, r_eff + 2, r_eff, r_eff]
+      ]
+      ys.each do |dy, sy, sh, dh|
+        next if dh <= 0
+        xs.each do |dx, sx, sw, dw|
+          next if dw <= 0
+          prim = { x: dx, y: dy, w: dw, h: dh,
+                   path: tex,
+                   source_x: sx, source_y: sy,
+                   source_w: sw, source_h: sh,
+                   scale_quality_enum: 0 }
+          emit(prim, :sprite)
+        end
+      end
+    end
+
     def drop_shadow(r, radius, elevation)
       off = elevation_offset(elevation)
       return if off.nil? || off <= 0
-      shadow = { x: r[:x] + (off / 2), y: r[:y] - off, w: r[:w], h: r[:h] }
-      emit_rounded shadow, radius, :black, 90
+      shadow = { x: r[:x] + (off / 2.0), y: r[:y] - off,
+                 w: r[:w], h: r[:h] }
+      if radius > 0 && r[:w] > 2 && r[:h] > 2
+        rgba = rgba_of(:black, 90)
+        unless rounded_surface(shadow, radius, rgba, nil, nil, nil, 0, false)
+          emit_rect shadow, :black, 90
+        end
+      else
+        emit_rect shadow, :black, 90
+      end
     end
 
     def elevation_offset(elevation)
@@ -680,7 +1200,6 @@ module Console
     def expand_rect(r, by)
       { x: r[:x] - by, y: r[:y] - by, w: r[:w] + (by * 2), h: r[:h] + (by * 2) }
     end
-
 
     # Blend two colours. `t` is 0 for the first and 1 for the second.
     def mix(a, b, t)
@@ -729,18 +1248,95 @@ module Console
       end
     end
 
-    SPRITE_EXTRA_KEYS = %i[angle angle_anchor_x angle_anchor_y
-                           flip_horizontally flip_vertically
-                           blendmode_enum blendmode scale_quality_enum
-                           tile_x tile_y tile_w tile_h
-                           source_x source_y source_w source_h
-                           z a r g b].freeze
-
     def apply_sprite_extras(prim, spec)
       SPRITE_EXTRA_KEYS.each do |k|
         prim[k] = spec[k] if spec[k]
       end
       prim
+    end
+
+    # --- runtime textures ------------------------------------------------
+
+    def solid_texture
+      name = :console_draw_solid_16
+      return name if @textures[name]
+      pa = @args.pixel_array(name)
+      pa.width = 16
+      pa.height = 16
+      pa.pixels.fill(Sprites.rgba([255, 255, 255], 255), 0, 256)
+      @textures[name] = true
+      name
+    end
+
+    def circle_texture(wi, hi)
+      key = "disc_#{wi}x#{hi}"
+      cached = @textures[key]
+      return cached if cached
+      name = self.class.next_texture_name('disc')
+      pa = @args.pixel_array(name)
+      pa.width = wi
+      pa.height = hi
+      cx = wi / 2.0
+      cy = hi / 2.0
+      rx = wi / 2.0
+      ry = hi / 2.0
+      scale = rx < ry ? rx : ry
+      hi.times do |py|
+        wi.times do |px|
+          dx = (px + 0.5) - cx
+          dy = (py + 0.5) - cy
+          nd = Math.sqrt(((dx * dx) / (rx * rx)) + ((dy * dy) / (ry * ry)))
+          cov = ((1.0 - nd) * scale) + 0.5
+          a = if cov <= 0.0
+                0
+              elsif cov >= 1.0
+                255
+              else
+                (cov * 255).to_i
+              end
+          pa.pixels[(py * wi) + px] = (a << 24) | 0x00FFFFFF
+        end
+      end
+      @textures[key] = name
+    end
+
+    def radial_texture(from, to, mult_alpha)
+      cf = Palette.to_hash(from)
+      transparent = to.nil? || to == :transparent
+      ct = if transparent
+             { r: cf[:r], g: cf[:g], b: cf[:b], a: 0 }
+           else
+             Palette.to_hash(to)
+           end
+      fa = cf[:a].nil? ? 255 : cf[:a].to_i
+      ta = ct[:a].nil? ? (transparent ? 0 : 255) : ct[:a].to_i
+      if mult_alpha
+        ma = mult_alpha.to_f / 255.0
+        fa = (fa * ma).to_i
+        ta = (ta * ma).to_i
+      end
+      key = "radial_#{cf[:r]},#{cf[:g]},#{cf[:b]},#{fa}_#{ct[:r]},#{ct[:g]},#{ct[:b]},#{ta}"
+      cached = @textures[key]
+      return cached if cached
+      size = 64
+      name = self.class.next_texture_name('radial')
+      pa = @args.pixel_array(name)
+      pa.width = size
+      pa.height = size
+      size.times do |py|
+        size.times do |px|
+          dx = ((px + 0.5) / size.to_f) - 0.5
+          dy = ((py + 0.5) / size.to_f) - 0.5
+          d = Math.sqrt((dx * dx) + (dy * dy)) * 2.0
+          t = d > 1.0 ? 1.0 : d
+          r = (cf[:r] + ((ct[:r] - cf[:r]) * t)).to_i
+          g = (cf[:g] + ((ct[:g] - cf[:g]) * t)).to_i
+          b = (cf[:b] + ((ct[:b] - cf[:b]) * t)).to_i
+          a = (fa + ((ta - fa) * t)).to_i
+          pa.pixels[(py * size) + px] = Sprites.rgba([r, g, b], a)
+        end
+      end
+      @textures[key] = name
     end
   end
 end

@@ -205,7 +205,8 @@ module Console
       prim = { x: entity[:x], y: entity[:y], w: entity[:w], h: entity[:h] }
       prim = prim.merge(frame.primitive_props(tick_count))
       prim = prim.merge(spec) if spec
-      @args.outputs.sprites << prim
+      prim[:primitive_marker] = :sprite
+      @args.outputs.primitives << prim
       prim
     end
 

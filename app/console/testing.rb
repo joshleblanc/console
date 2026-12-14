@@ -107,6 +107,64 @@ module Console
       Console::Test.record raised, message || 'expected the block to raise'
     end
 
+    # --- emitted primitives ----------------------------------------------
+    #
+    # Console::Draw writes every primitive -- solids, sprites, borders, lines
+    # and labels -- into args.outputs.primitives in call order. These helpers
+    # let a test read one primitive kind without caring about the shared list.
+
+    def emitted_primitives
+      $args.outputs.primitives
+    end
+
+    def emitted_sprites
+      emitted_primitives.select do |p|
+        m = p[:primitive_marker]
+        m == :sprite || m == :solid
+      end
+    end
+
+    def emitted_labels
+      emitted_primitives.select { |p| p[:primitive_marker] == :label }
+    end
+
+    def emitted_borders
+      emitted_primitives.select { |p| p[:primitive_marker] == :border }
+    end
+
+    def emitted_lines
+      emitted_primitives.select { |p| p[:primitive_marker] == :line }
+    end
+
+    def clear_emitted!
+      $args.outputs.primitives.clear
+    end
+
+    # The 9-slice sprite whose centre sample carries a panel skin's fill.
+    def skin_prim(list = nil)
+      list = emitted_sprites if list.nil?
+      found = nil
+      centre = nil
+      list.each do |p|
+        next unless p[:path].is_a?(Symbol)
+        next unless p[:path].to_s.include?('console_skin_')
+        found = p
+        centre = p if p[:source_w] == 2 && p[:source_h] == 2
+      end
+      centre || found
+    end
+
+    # Decode the centre pixel of a skin texture as { r:, g:, b:, a: }.
+    def skin_color(prim)
+      pa = $args.pixel_array(prim[:path])
+      s = pa.width
+      value = pa.pixels[((s / 2) * s) + (s / 2)]
+      { r: value & 0xFF,
+        g: (value >> 8) & 0xFF,
+        b: (value >> 16) & 0xFF,
+        a: (value >> 24) & 0xFF }
+    end
+
     # --- running ----------------------------------------------------------
 
     def self.passes
