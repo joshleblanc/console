@@ -31,10 +31,12 @@ module Console
               gravity: 0.1, spread: 160 }
     }
 
-    attr_reader :list
+    attr_reader :list, :rings, :sparkles
 
     def initialize
       @list = []
+      @rings = []
+      @sparkles = []
     end
 
     # Emit `count` particles at x/y. `angle` (degrees, 90 is up) and `spread`
@@ -71,6 +73,36 @@ module Console
       self
     end
 
+    # A shockwave ring expanding from r to max_r, fading out. `delay:`
+    # holds it back so several rings can be staggered without timers.
+    #
+    #   ring x: 100, y: 100, max_r: 70, life: 24, color: :accent
+    #   ring x: 100, y: 100, max_r: 90, life: 30, delay: 6, ease: :out_cubic
+    def ring(options = {})
+      o = { x: 0, y: 0, r: 0, max_r: 80, life: 24, thickness: 3,
+            color: :white, alpha: 220, delay: 0, ease: :out_cubic }.merge(options)
+      life = o[:life].to_i
+      life = 1 if life < 1
+      @rings << { x: o[:x], y: o[:y], r: o[:r].to_f, max_r: o[:max_r].to_f,
+                  life: life, max: life, thickness: o[:thickness].to_f,
+                  color: o[:color], alpha: o[:alpha].to_i,
+                  delay: o[:delay].to_i, ease: o[:ease] }
+      self
+    end
+
+    # A bright point that flashes: an expanding ring plus a fading core.
+    def sparkle(options = {})
+      o = { x: 0, y: 0, size: 28, life: 18, thickness: 2,
+            color: :white, alpha: 255, delay: 0, ease: :out_cubic }.merge(options)
+      life = o[:life].to_i
+      life = 1 if life < 1
+      @sparkles << { x: o[:x], y: o[:y], size: o[:size].to_f,
+                     life: life, max: life, thickness: o[:thickness].to_f,
+                     color: o[:color], alpha: o[:alpha].to_i,
+                     delay: o[:delay].to_i, ease: o[:ease] }
+      self
+    end
+
     def update
       @list.each do |p|
         p[:vx] *= p[:drag]
@@ -81,10 +113,56 @@ module Console
         p[:life] -= 1
       end
       @list.reject! { |p| p[:life] <= 0 }
+
+      @rings.each do |r|
+        if r[:delay] > 0
+          r[:delay] -= 1
+        else
+          r[:life] -= 1
+        end
+      end
+      @rings.reject! { |r| r[:life] <= 0 }
+
+      @sparkles.each do |s|
+        if s[:delay] > 0
+          s[:delay] -= 1
+        else
+          s[:life] -= 1
+        end
+      end
+      @sparkles.reject! { |s| s[:life] <= 0 }
     end
 
-    # Each particle is a square centred on its position, fading as it dies.
+    # Effects draw in the order they belong in the stack: shockwave rings
+    # beneath, sparkles above them, then particle squares on top. Everything
+    # goes through Console::Draw's ordered primitives, so calling this before
+    # a HUD keeps the HUD above the effects.
     def draw(draw)
+      @rings.each do |r|
+        next if r[:delay] > 0
+        p = 1.0 - (r[:life].to_f / r[:max])
+        e = Tween.ease(r[:ease], p)
+        rad = r[:r] + ((r[:max_r] - r[:r]) * e)
+        next if rad <= 0
+        a = (r[:alpha] * (1.0 - p)).to_i
+        draw.ring x: r[:x], y: r[:y], r: rad, thickness: r[:thickness],
+                  color: r[:color], alpha: a
+      end
+      @sparkles.each do |s|
+        next if s[:delay] > 0
+        p = 1.0 - (s[:life].to_f / s[:max])
+        e = Tween.ease(s[:ease], p)
+        a = (s[:alpha] * (1.0 - p)).to_i
+        rad = s[:size] * e
+        if rad > 0
+          draw.ring x: s[:x], y: s[:y], r: rad, thickness: s[:thickness],
+                    color: s[:color], alpha: a
+        end
+        core = s[:size] * 0.28 * (1.0 - p)
+        if core > 0
+          draw.circle x: s[:x], y: s[:y], r: core, color: s[:color], alpha: a
+        end
+      end
       @list.each do |p|
         s = p[:size]
         draw.rect x: p[:x] - (s / 2.0), y: p[:y] - (s / 2.0), w: s, h: s,
@@ -96,8 +174,14 @@ module Console
       @list.size
     end
 
+    def effect_count
+      @list.size + @rings.size + @sparkles.size
+    end
+
     def clear
       @list = []
+      @rings = []
+      @sparkles = []
     end
   end
 end

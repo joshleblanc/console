@@ -4,6 +4,8 @@
 #   ./bin/look arcade                 every scene -> shots/look/arcade/*.png
 #   ./bin/look samples/hello          a cart by path
 #   ./bin/look arcade --dwell 90      give each scene longer to settle
+#   ./bin/look starter                 runs <cart>/look.script if it has one
+#   ./bin/look starter --script x     explicit scripted capture sequence
 #
 # A cart is not done until every PNG this writes passes the checklist it
 # prints. The rules being scored are CART_STYLE.md; the checklist is the same
@@ -63,6 +65,7 @@ available_carts() {
 
 CART=""
 DWELL=""
+SCRIPT=""
 EXTRA=""
 LIST=""
 while [ $# -gt 0 ]; do
@@ -73,6 +76,14 @@ while [ $# -gt 0 ]; do
       ;;
     --dwell=*)
       DWELL=${1#--dwell=}
+      shift
+      ;;
+    --script|--look-script)
+      SCRIPT=${2:-}
+      shift 2
+      ;;
+    --script=*|--look-script=*)
+      SCRIPT=${1#*=}
       shift
       ;;
     --list-carts)
@@ -100,7 +111,7 @@ if [ -n "$LIST" ]; then
 fi
 
 if [ -z "$CART" ]; then
-  echo "usage: ./bin/look <cart> [--dwell <frames>]" >&2
+  echo "usage: ./bin/look <cart> [--dwell <frames>] [--script <file>]" >&2
   echo "       ./bin/look --list-carts" >&2
   exit 2
 fi
@@ -133,13 +144,14 @@ rm -f "$OUT"/*.png 2>/dev/null
 
 # --- capture ---------------------------------------------------------------
 
-LOOK_ARGS=""
-[ -n "$DWELL" ] && LOOK_ARGS="--look-dwell $DWELL"
-
-# Unquoted $LOOK_ARGS / $EXTRA is deliberate: they are argument lists, split
-# here into the separate words the engine expects.
+set -- "$DIR" --cart "$CART_DIR" --look "$OUT"
+[ -n "$DWELL" ] && set -- "$@" --look-dwell "$DWELL"
+[ -n "$SCRIPT" ] && set -- "$@" --look-script "$SCRIPT"
+# Unquoted $EXTRA is deliberate: it is an argument list, split here into the
+# separate words the engine expects.
 # shellcheck disable=SC2086
-"$DRAGONRUBY" "$DIR" --cart "$CART_DIR" --look "$OUT" $LOOK_ARGS $EXTRA
+set -- "$@" $EXTRA
+"$DRAGONRUBY" "$@"
 STATUS=$?
 
 # --- what landed ----------------------------------------------------------
@@ -175,8 +187,8 @@ CART_STYLE.md checklist -- score every PNG above, on every frame:
   [ ] 9  targets: controls at least 40px tall, primary actions at least 52px
   [ ] 10 two primary actions are never adjacent
   [ ] 11 containment: nothing overlaps, no text leaves its container
-  [ ] 12 states: resting/hover/focus/pressed for every control
-  [ ] 13 every state change has motion or a flash
+  [ ] 12 states: resting/hover/focus/pressed for every control (pressed while held)
+  [ ] 13 every state change has motion or a flash (eased, not an instant jump)
   [ ] 14 banned: default-face body text, more than three type sizes, a flat
          single-colour background, colour-only state, empty rectangles as cards
 

@@ -22,8 +22,9 @@ warn() { echo "new-cart: warning: $*" >&2; }
 usage() {
   echo "usage: new-cart [--no-git] <name>"
   echo ""
-  echo "  creates carts/<name>/ with an app/main.rb skeleton and empty"
-  echo "  sprites/, sounds/, maps/ and data/ directories, then makes it a"
+  echo "  creates carts/<name>/ from the starter template (app/main.rb +"
+  echo "  look.script) and empty sprites/, sounds/, maps/ and data/ directories,"
+  echo "  then makes it a"
   echo "  git repo with an initial commit. --no-git skips the repo."
 }
 
@@ -63,7 +64,23 @@ mkdir -p "carts/$NAME/app" "carts/$NAME/sprites" "carts/$NAME/sounds" \
          "carts/$NAME/maps" "carts/$NAME/data" \
   || die "could not create carts/$NAME"
 
+# Start from the tracked starter template, so a new cart already has the
+# house style: role-based type, filled rounded surfaces, runtime button
+# states/motion, a declarative scene transition and a look.script that
+# captures its states. Rename the class and title for the new cart.
+if [ -f samples/starter/app/main.rb ]; then
+  sed -e "s/^class Starter/class $CLASS/" \
+      -e "s/Starter\.draw_sky/$CLASS.draw_sky/g" \
+      -e "s/^TITLE = 'starter'/TITLE = '$NAME'/" \
+      samples/starter/app/main.rb > "carts/$NAME/app/main.rb" \
+    || die "could not copy the starter template"
+  if [ -f samples/starter/look.script ]; then
+    cp samples/starter/look.script "carts/$NAME/look.script"
+  fi
+else
 cat > "carts/$NAME/app/main.rb" <<EOF
+# ART: a quiet room at dusk -- one warm lamp, cool slate blue, calm
+
 # Cart: $NAME
 #
 #   ./bin/run $NAME
@@ -88,11 +105,13 @@ class $CLASS
 
   # Called every frame, always last.
   def render
+    draw.vgradient({ x: 0, y: 0, w: 1280, h: 720 }, :dark, :selection, 16)
     draw.text TITLE, place: { x: 0.5, y: 0.5, anchor_x: 0.5, anchor_y: 0.5 },
-              size_px: 40, color: :accent
+              role: :title, color: Style.get(:text)
   end
 end
 EOF
+fi
 
 # Each cart is its own repository: carts/ is git-ignored by the console, so a
 # nested repo is the way a cart gets versioned. The ignore and attributes
@@ -129,6 +148,7 @@ fi
 
 echo "created carts/$NAME"
 echo "  carts/$NAME/app/main.rb"
+[ -f "carts/$NAME/look.script" ] && echo "  carts/$NAME/look.script"
 echo "  carts/$NAME/sprites/"
 echo "  carts/$NAME/sounds/"
 echo "  carts/$NAME/maps/"

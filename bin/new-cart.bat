@@ -5,8 +5,9 @@ rem
 rem    new-cart.bat <name>
 rem    new-cart.bat --no-git <name>   skip the git repo
 rem
-rem  Creates carts\<name>\ with an app\main.rb skeleton and the empty asset
-rem  directories the console looks for: sprites, sounds, maps and data, then
+rem  Creates carts\<name>\ from the starter template (app\main.rb + look.script)
+rem  and the empty asset directories the console looks for: sprites, sounds,
+rem  maps and data, then
 rem  makes the cart its own git repo with an initial commit -- carts\ is yours
 rem  to version separately. The name becomes the cart directory and -- run
 rem  through the same camel-case rule Console::Str.camel applies -- the class
@@ -100,7 +101,19 @@ if errorlevel 1 (
 rem  echo writes CRLF line endings, so the generated main.rb is CRLF where the
 rem  sh twin's is LF. mruby reads either.
 set "MAIN=!CART!\app\main.rb"
->"!MAIN!" echo # Cart: !NAME!
+rem  Start from the tracked starter template, so a new cart already has the
+rem  house style: role-based type, filled rounded surfaces, runtime button
+rem  states/motion, a declarative scene transition and a look.script that
+rem  captures its states. Rename the class and title for the new cart.
+if not exist "samples\starter\app\main.rb" goto starter_fallback
+copy /y "samples\starter\app\main.rb" "!MAIN!" >nul
+if exist "samples\starter\look.script" copy /y "samples\starter\look.script" "!CART!\look.script" >nul
+powershell -NoProfile -Command "$p='!MAIN!'; $t=Get-Content -Raw $p; $t=$t -replace '^class Starter','class !CLASS!'; $t=$t -replace 'Starter\.draw_sky','!CLASS!.draw_sky'; $t=$t -replace 'TITLE = ''starter''','TITLE = ''!NAME!'''; [System.IO.File]::WriteAllText($p,$t,(New-Object System.Text.UTF8Encoding($false)))"
+goto starter_done
+:starter_fallback
+>"!MAIN!" echo # ART: a quiet room at dusk -- one warm lamp, cool slate blue, calm
+>>"!MAIN!" echo.
+>>"!MAIN!" echo # Cart: !NAME!
 >>"!MAIN!" echo #
 >>"!MAIN!" echo #   ./bin/run !NAME!
 >>"!MAIN!" echo #
@@ -108,26 +121,23 @@ set "MAIN=!CART!\app\main.rb"
 >>"!MAIN!" echo TITLE = '!NAME!'
 >>"!MAIN!" echo.
 >>"!MAIN!" echo class !CLASS!
->>"!MAIN!" echo   # Optional: short names for assets. Anything under this cart's own sprites/
->>"!MAIN!" echo   # is already reachable by name without this.
 >>"!MAIN!" echo   def self.assets
 >>"!MAIN!" echo     {}
 >>"!MAIN!" echo   end
 >>"!MAIN!" echo.
->>"!MAIN!" echo   # Called once, when the console boots.
 >>"!MAIN!" echo   def setup
 >>"!MAIN!" echo   end
 >>"!MAIN!" echo.
->>"!MAIN!" echo   # Called every frame, unless the cart registers scenes.
 >>"!MAIN!" echo   def update
 >>"!MAIN!" echo   end
 >>"!MAIN!" echo.
->>"!MAIN!" echo   # Called every frame, always last.
 >>"!MAIN!" echo   def render
+>>"!MAIN!" echo     draw.vgradient({ x: 0, y: 0, w: 1280, h: 720 }, :dark, :selection, 16)
 >>"!MAIN!" echo     draw.text TITLE, place: { x: 0.5, y: 0.5, anchor_x: 0.5, anchor_y: 0.5 },
->>"!MAIN!" echo               size_px: 40, color: :accent
+>>"!MAIN!" echo               role: :title, color: Style.get(:text)
 >>"!MAIN!" echo   end
 >>"!MAIN!" echo end
+:starter_done
 
 rem  Each cart is its own repository: carts\ is git-ignored by the console, so
 rem  a nested repo is the way a cart gets versioned. The ignore and attributes
@@ -169,6 +179,7 @@ set "GIT_DONE=1"
 
 echo created !CART!
 echo   !CART!\app\main.rb
+if exist "!CART!\look.script" echo   !CART!\look.script
 echo   !CART!\sprites\
 echo   !CART!\sounds\
 echo   !CART!\maps\

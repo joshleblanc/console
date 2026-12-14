@@ -54,7 +54,34 @@ module Console
     end
 
     def cli
-      @cli ||= DR.cli_arguments
+      @cli ||= CartLoader.normalize_cli(DR.cli_arguments)
+    end
+
+    # DragonRuby keeps a switch spelled --look-dwell as the key :'look-dwell',
+    # so every lookup in this class would miss a hyphenated switch unless the
+    # keys are normalized to underscores once, here.
+    def self.normalize_cli(raw)
+      out = {}
+      return out if raw.nil?
+      raw.each do |k, v|
+        s = k.to_s
+        s = s.split('-').join('_') if s.include?('-')
+        out[s.to_sym] = v
+      end
+      out
+    end
+
+    # True for a path the engine would resolve outside the game directory:
+    # /x, //server/x, \\server\x, or C:\x / C:/x.
+    def self.absolute_path?(path)
+      s = Console::Str.backslash_to_slash(path.to_s)
+      return true if s.start_with?('/')
+      return true if s.start_with?('~')
+      if s.length >= 2 && s[1, 1] == ':'
+        c = s[0, 1].upcase
+        return true if c >= 'A' && c <= 'Z'
+      end
+      false
     end
 
     # Pin the loader to exactly one cart.
@@ -344,11 +371,16 @@ module Console
       # scene into <dir> and quit. See Console::Look and CART_STYLE.md.
       look = cli[:look]
       if look && !look.to_s.empty?
-        Console::Look.start look, dwell: cli[:look_dwell]
+        script = cli.key?(:look_script) ? cli[:look_script] : cli[:script]
+        Console::Look.start look, dwell: cli[:look_dwell], script: script
       end
 
       shot = cli[:shot]
       if shot && !shot.to_s.empty?
+        if CartLoader.absolute_path? shot
+          abort_boot "--shot needs a path relative to the console directory, not an absolute path ('#{shot}'); try shots/name.png"
+          return
+        end
         at = cli[:shot_at]
         at = at.to_i unless at.nil?
         # DragonRuby allots a frame to actually encode the PNG, so a screenshot

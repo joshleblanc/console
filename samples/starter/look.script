@@ -1,0 +1,45 @@
+# Capture sequence for the starter cart.
+# One command per frame; see Console::Look.parse_script for the grammar.
+wait 24
+capture 01-title-resting
+
+# Hover the secondary button and let the runtime motion settle.
+pointer 344 355
+wait 12
+capture 02-title-hover
+
+# Press it: the runtime keeps the accent fill and press motion while held.
+down
+wait 4
+capture 03-title-pressed
+up
+wait 2
+
+# Move away: keyboard-style focus stays visible without hover.
+pointer 1180 80
+wait 12
+capture 04-title-focus
+
+# Click the primary action and capture the declarative slide transition.
+pointer 344 419
+wait 10
+down
+wait 2
+up
+capture 05-play-slide-a
+capture 06-play-slide-b
+capture 07-play-slide-c
+wait 20
+capture 08-play-settled
+
+# Ping the beacon: runtime rings, sparkle and burst under the UI.
+pointer 344 389
+wait 8
+down
+wait 2
+up
+wait 3
+capture 09-play-ping-a
+capture 10-play-ping-b
+wait 6
+capture 11-play-ping-c

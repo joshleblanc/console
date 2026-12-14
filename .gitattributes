@@ -14,6 +14,7 @@ look text eol=lf
 
 *.rb text eol=lf
 *.md text eol=lf
+*.script text eol=lf
 *.png binary
 *.ttf binary
 *.ogg binary

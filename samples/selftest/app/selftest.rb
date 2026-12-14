@@ -1208,7 +1208,7 @@ class TweenSuite
 
   test 'easing curves stay inside 0..1' do
     Console::Tween::EASINGS.each do |name, fn|
-      next if name == :elastic # elasticOut overshoots on purpose
+      next if name == :elastic || name == :out_back # overshoot on purpose
       0.upto(10) do |i|
         p = i / 10.0
         v = fn.call p
@@ -3573,7 +3573,7 @@ class AudioSuite
     @audio.music_gain 0.5
     prim = @audio.sfx :song
     assert_almost_equal 0.5, prim[:gain], 0.001
-    prim = @audio.sfx :song, gain: 0.5
+    prim = @audio.sfx :song, gain: 0.5, gap: 0
     assert_almost_equal 0.25, prim[:gain], 0.001
   end
 
@@ -3627,7 +3627,7 @@ class AudioSuite
     assert e[:input].is_a?(Array)
     refute_includes @audio.missing_names, 'coin'
     @audio.register :coin, 'sounds/coin.wav'
-    e = @audio.sfx :coin
+    e = @audio.sfx :coin, gap: 0
     assert e[:path].is_a?(String)
     assert_nil @audio.sfx(:no_file_no_preset)
   end
@@ -4599,6 +4599,594 @@ class Pass1Suite
       assert texts.include?('Stack')
       assert texts.include?('GO')
       assert texts.include?('ok')
+    end
+  end
+end
+
+# Pass 2: runtime motion, declarative transitions, scripted input,
+# scripted captures and the quality guards behind them.
+class Pass2Suite
+  include Console::Test
+
+  class FakeOutputs
+    attr_reader :sounds
+
+    def initialize
+      @sounds = []
+    end
+  end
+
+  class FakeArgs
+    attr_reader :audio, :outputs
+
+    def initialize
+      @audio = {}
+      @outputs = FakeOutputs.new
+    end
+  end
+
+  def transition_probe
+    Class.new do
+      def render
+        Console.draw.rect x: 100, y: 50, w: 20, h: 20, color: :white
+      end
+    end
+  end
+
+  def last_solid
+    list = emitted_primitives.select { |p| p[:primitive_marker] == :solid }
+    list[list.size - 1]
+  end
+
+  def with_script_input
+    saved_ptr = Console.input.pointer ? Console.input.pointer.dup : nil
+    saved_actions = {}
+    Console.input.actions.each { |k, v| saved_actions[k] = v.dup }
+    Console.input.clear_script_input
+    begin
+      yield
+    ensure
+      Console.input.clear_script_input
+      if saved_ptr
+        Console.input.pointer.clear
+        saved_ptr.each { |k, v| Console.input.pointer[k] = v }
+      end
+      Console.input.actions.clear
+      saved_actions.each { |k, v| Console.input.actions[k] = v }
+    end
+  end
+
+  def with_look_clean
+    look = Console::Look
+    keys = [:@dir, :@dwell, :@names, :@index, :@since, :@captured, :@done,
+            :@script, :@script_index, :@wait_ticks, :@script_path]
+    saved = {}
+    keys.each { |k| saved[k] = look.instance_variable_get(k) }
+    saved_quit = Console.quit_after
+    saved_shots = Console.instance_variable_get(:@shots)
+    Console.instance_variable_set :@shots, []
+    begin
+      yield
+    ensure
+      keys.each { |k| look.instance_variable_set k, saved[k] }
+      Console.quit_after = saved_quit
+      Console.instance_variable_set :@shots, saved_shots
+    end
+  end
+
+  # --- tweens -------------------------------------------------------------
+
+  test 'cubic and out-back easings have the expected shapes' do
+    oc = Console::Tween::EASINGS[:out_cubic]
+    assert_almost_equal 0.0, oc.call(0), 0.001
+    assert_almost_equal 0.875, oc.call(0.5), 0.001
+    assert_almost_equal 1.0, oc.call(1), 0.001
+    assert_almost_equal 0.875, Console::Tween.ease(:out_cubic, 0.5), 0.001
+    assert_almost_equal 0.5, Console::Tween.ease(:no_such_ease, 0.5), 0.001
+    ob = Console::Tween::EASINGS[:out_back]
+    assert_almost_equal 0.0, ob.call(0), 0.001
+    assert_almost_equal 1.0, ob.call(1), 0.001
+    peak = 0.0
+    0.upto(20) do |i|
+      v = ob.call(i / 20.0)
+      peak = v if v > peak
+    end
+    assert peak > 1.0, 'out_back should overshoot past 1'
+    assert_between peak, 1.0, 1.25
+  end
+
+  test 'stagger offsets each target by the step' do
+    host = Console::TweenHost.new
+    targets = [{ v: 0 }, { v: 0 }, { v: 0 }]
+    ts = host.stagger targets, :v, from: 0, to: 10, in: 10, stagger: 10
+    assert_equal 3, ts.size
+    assert_equal 10, ts[1].delay
+    assert_equal 20, ts[2].delay
+    5.times { host.update }
+    assert_almost_equal 5.0, targets[0][:v], 0.01
+    assert_almost_equal 0.0, targets[1][:v], 0.01
+    assert_almost_equal 0.0, targets[2][:v], 0.01
+    10.times { host.update }
+    assert_almost_equal 10.0, targets[0][:v], 0.01
+    assert_almost_equal 5.0, targets[1][:v], 0.01
+    assert_almost_equal 0.0, targets[2][:v], 0.01
+    10.times { host.update }
+    assert_almost_equal 5.0, targets[2][:v], 0.01
+    10.times { host.update }
+    assert_almost_equal 10.0, targets[2][:v], 0.01
+  end
+
+  # --- particles, rings, sparkles -----------------------------------------
+
+  test 'rings draw a cached sprite that expands and expires' do
+    p = Console::Particles.new
+    p.ring x: 10, y: 20, max_r: 100, life: 4, thickness: 3, color: :accent
+    assert_equal 1, p.rings.size
+    p.update
+    clear_emitted!
+    p.draw Console.draw
+    first = emitted_sprites.last
+    assert_not_nil first, 'a ring should draw a sprite'
+    w1 = first[:w]
+    assert w1 > 0
+    p.update
+    clear_emitted!
+    p.draw Console.draw
+    second = emitted_sprites.last
+    assert second[:w] > w1, 'ring expands as it ages'
+    p.update
+    p.update
+    assert_equal 0, p.rings.size, 'ring expires after its life'
+  end
+
+  test 'a delayed ring waits before drawing' do
+    p = Console::Particles.new
+    p.ring x: 0, y: 0, max_r: 40, life: 4, delay: 3
+    clear_emitted!
+    p.draw Console.draw
+    assert_equal 0, emitted_sprites.size
+    3.times { p.update }
+    assert_equal 0, p.rings[0][:delay], 'the delay has run out'
+    p.update
+    clear_emitted!
+    p.draw Console.draw
+    assert emitted_sprites.size > 0, 'ring draws once the delay has run out'
+  end
+
+  test 'sparkles draw a ring and a core, then expire' do
+    p = Console::Particles.new
+    p.sparkle x: 0, y: 0, size: 40, life: 4
+    p.update
+    clear_emitted!
+    p.draw Console.draw
+    assert emitted_sprites.size >= 2, 'sparkle ring + core'
+    6.times { p.update }
+    assert_equal 0, p.effect_count
+  end
+
+  test 'effects draw at the call site so a HUD can sit above them' do
+    p = Console::Particles.new
+    p.ring x: 5, y: 5, max_r: 30, life: 4
+    p.sparkle x: 5, y: 5, size: 20, life: 4
+    p.burst x: 5, y: 5, count: 2
+    p.update
+    clear_emitted!
+    p.draw Console.draw
+    mark = emitted_primitives.size
+    assert mark > 0
+    Console.draw.rect x: 0, y: 0, w: 100, h: 100, color: :panel
+    assert_equal :solid, emitted_primitives[mark][:primitive_marker]
+    i = 0
+    while i < mark
+      m = emitted_primitives[i][:primitive_marker]
+      assert m == :sprite || m == :solid, "unexpected marker #{m}"
+      i += 1
+    end
+  end
+
+  test 'clear drops rings, sparkles and particles' do
+    p = Console::Particles.new
+    p.ring x: 0, y: 0, max_r: 20
+    p.sparkle x: 0, y: 0
+    p.burst x: 0, y: 0, count: 4
+    assert p.effect_count > 4
+    p.clear
+    assert_equal 0, p.effect_count
+    assert_equal 0, p.count
+  end
+
+  test 'draw.ring emits a sprite sized to its radius' do
+    clear_emitted!
+    box = Console.draw.ring x: 50, y: 40, r: 30, thickness: 4,
+                            color: :accent
+    assert_almost_equal 60, box[:w], 0.01
+    assert_equal 1, emitted_sprites.size
+    clear_emitted!
+    zero = Console.draw.ring x: 50, y: 40, r: 0
+    assert_equal 0, zero[:w]
+    assert_equal 0, emitted_sprites.size
+  end
+
+  # --- scene transitions ---------------------------------------------------
+
+  test 'slide transition moves the new scene primitives in from the right' do
+    ctrl = Console::SceneController.new $args
+    k = transition_probe
+    ctrl.define :one, k
+    ctrl.define :two, k, transition: :slide, duration: 4
+    ctrl.goto :one
+    ctrl.run true
+    clear_emitted!
+    ctrl.goto :two
+    ctrl.run true
+    grid = $args.grid
+    solid = last_solid
+    assert_not_nil solid
+    assert_almost_equal 100 + grid.w, solid[:x], 0.01,
+                        'first frame starts off to the right'
+    assert ctrl.transition_active?
+    assert_equal :slide, ctrl.transition_type
+    assert_almost_equal 0.25, ctrl.transition_progress, 0.001
+    3.times { ctrl.run true }
+    refute ctrl.transition_active?
+  end
+
+  test 'fade transition washes the scene out from black' do
+    ctrl = Console::SceneController.new $args
+    k = transition_probe
+    ctrl.define :one, k
+    ctrl.define :two, k, transition: :fade, duration: 2
+    ctrl.goto :one
+    ctrl.run true
+    clear_emitted!
+    ctrl.goto :two
+    ctrl.run true
+    wash = emitted_primitives.last
+    assert_equal :solid, wash[:primitive_marker]
+    assert_equal 255, wash[:a]
+    assert_almost_equal $args.grid.w, wash[:w], 0.01
+    ctrl.run true
+    mid = emitted_primitives.last
+    assert mid[:a] < 255 && mid[:a] > 0, "fade alpha should ease down, got #{mid[:a]}"
+    ctrl.run true
+    assert_equal 20, last_solid[:w], 'scene rect is last once the fade is done'
+  end
+
+  test 'rise transition lifts the new scene from below' do
+    ctrl = Console::SceneController.new $args
+    k = transition_probe
+    ctrl.define :one, k
+    ctrl.define :two, k, transition: :rise, duration: 4, distance: 100
+    ctrl.goto :one
+    ctrl.run true
+    clear_emitted!
+    ctrl.goto :two
+    ctrl.run true
+    first = last_solid
+    assert_almost_equal -50, first[:y], 0.01, 'first frame starts below'
+    assert_almost_equal 100, first[:x], 0.01, 'rise does not move x'
+    4.times { ctrl.run true }
+    refute ctrl.transition_active?
+    clear_emitted!
+    ctrl.run true
+    assert_almost_equal 50, last_solid[:y], 0.01, 'settles at its own y'
+  end
+
+  test 'goto can override or disable the default transition' do
+    ctrl = Console::SceneController.new $args
+    k = transition_probe
+    ctrl.define :one, k
+    ctrl.define :two, k
+    ctrl.transition :fade, duration: 6
+    ctrl.goto :one
+    ctrl.run true
+    ctrl.goto :two, transition: :slide, duration: 2
+    ctrl.run true
+    assert_equal :slide, ctrl.transition_type
+    ctrl.goto :one
+    ctrl.run true
+    assert_equal :fade, ctrl.transition_type
+    ctrl.goto :two, transition: false
+    ctrl.run true
+    refute ctrl.transition_active?
+    clear_emitted!
+    ctrl.run true
+    assert_almost_equal 100, last_solid[:x], 0.01
+  end
+
+  test 'an unknown transition names the valid ones and does nothing' do
+    ctrl = Console::SceneController.new $args
+    k = transition_probe
+    ctrl.define :one, k
+    ctrl.define :two, k, transition: :wipe
+    ctrl.goto :one
+    ctrl.run true
+    ctrl.goto :two
+    ctrl.run true
+    refute ctrl.transition_active?
+    assert Console.warnings.any? { |w| w[:text].include?('unknown transition') }
+    Console.warnings = Console.warnings.reject do |w|
+      w[:text].include?('unknown transition')
+    end
+  end
+
+  # --- scripted input ------------------------------------------------------
+
+  test 'scripted pointer publishes position, press and release edges' do
+    with_script_input do
+      Console.input.script_pointer x: 320, y: 140
+      Console.input.refresh
+      p = Console.input.pointer
+      assert_almost_equal 320, p[:x], 0.001
+      assert_almost_equal 140, p[:y], 0.001
+      refute p[:down]
+      assert Console.input.scripted_pointer?
+
+      Console.input.script_pointer down: true
+      Console.input.refresh
+      assert Console.input.pointer_down?
+      assert Console.input.pointer_pressed?
+      refute Console.input.pointer_released?
+
+      Console.input.refresh
+      assert Console.input.pointer_down?
+      refute Console.input.pointer_pressed?, 'pressed is a one-frame edge'
+
+      Console.input.script_pointer down: false
+      Console.input.refresh
+      refute Console.input.pointer_down?
+      assert Console.input.pointer_released?
+    end
+  end
+
+  test 'scripted actions publish held, pressed and released' do
+    with_script_input do
+      Console.input.script_action :accept, held: true
+      Console.input.refresh
+      assert Console.input.held?(:accept)
+      assert Console.input.pressed?(:accept)
+      refute Console.input.released?(:accept)
+
+      Console.input.refresh
+      assert Console.input.held?(:accept)
+      refute Console.input.pressed?(:accept)
+
+      Console.input.script_action :accept, held: false
+      Console.input.refresh
+      refute Console.input.held?(:accept)
+      assert Console.input.released?(:accept)
+      Console.input.clear_script_action :accept
+    end
+  end
+
+  test 'scripted input drives a button hover and press' do
+    with_script_input do
+      Console.ui.reset_motion
+      Console.input.script_pointer x: 50, y: 20
+      Console.input.refresh
+      clear_emitted!
+      r = Console.ui.button x: 0, y: 0, w: 100, h: 40, text: 'GO',
+                            id: 'scripted_btn'
+      assert r[:hovered]
+      refute r[:pressed]
+      Console.input.script_pointer down: true
+      Console.input.refresh
+      clear_emitted!
+      r = Console.ui.button x: 0, y: 0, w: 100, h: 40, text: 'GO',
+                            id: 'scripted_btn'
+      assert r[:pressed], 'pointer down on the button is a pressed state'
+      assert r[:clicked], 'the press edge still clicks'
+    end
+  end
+
+  # --- scripted look captures ---------------------------------------------
+
+  test 'parse_script turns lines into commands and ignores comments' do
+    cmds = Console::Look.parse_script(
+      "# a comment\n" \
+      "wait 12\n" \
+      "capture hover # inline\n" \
+      "pointer 200 300\n" \
+      "down\n" \
+      "up\n" \
+      "action accept down\n" \
+      "goto play transition slide duration 14\n" \
+      "pop transition rise\n" \
+      "transition fade duration 8\n"
+    )
+    assert_equal 9, cmds.size
+    assert_equal :wait, cmds[0][:cmd]
+    assert_equal 12, cmds[0][:ticks]
+    assert_equal :capture, cmds[1][:cmd]
+    assert_equal 'hover', cmds[1][:name]
+    assert_equal :pointer, cmds[2][:cmd]
+    assert_almost_equal 200, cmds[2][:x], 0.001
+    assert_almost_equal 300, cmds[2][:y], 0.001
+    assert_equal :down, cmds[3][:cmd]
+    assert_equal :up, cmds[4][:cmd]
+    assert_equal :action, cmds[5][:cmd]
+    assert_equal :accept, cmds[5][:action]
+    assert_equal 'down', cmds[5][:state]
+    assert_equal :goto, cmds[6][:cmd]
+    assert_equal 'play', cmds[6][:name]
+    assert_equal :slide, cmds[6][:options][:transition]
+    assert_equal 14, cmds[6][:options][:duration]
+    assert_equal :pop, cmds[7][:cmd]
+    assert_equal :rise, cmds[7][:options][:transition]
+    assert_equal :transition, cmds[8][:cmd]
+    assert_equal :fade, cmds[8][:type]
+    assert_equal 8, cmds[8][:options][:duration]
+  end
+
+  test 'parse_script tolerates CRLF line endings' do
+    cmds = Console::Look.parse_script("wait 5\r\ncapture hover\r\n")
+    assert_equal 2, cmds.size
+    assert_equal 5, cmds[0][:ticks]
+    assert_equal 'hover', cmds[1][:name]
+  end
+
+  test 'an unknown script command warns and becomes a noop' do
+    cmds = Console::Look.parse_script("dance 3\n")
+    assert_equal 1, cmds.size
+    assert_equal :noop, cmds[0][:cmd]
+    assert Console.warnings.any? { |w| w[:text].include?("unknown command 'dance'") }
+    Console.warnings = Console.warnings.reject do |w|
+      w[:text].include?("unknown command 'dance'")
+    end
+  end
+
+  test 'a missing capture script warns, ends and schedules a quit' do
+    with_look_clean do
+      Console.quit_after = nil
+      Console::Look.start 'shots/look/probe', script: 'no/such/look.script'
+      assert Console::Look.done?
+      assert Console.warnings.any? { |w| w[:text].include?('no/such/look.script') }
+      assert_not_nil Console.quit_after
+      Console.warnings = Console.warnings.reject do |w|
+        w[:text].include?('no/such/look.script')
+      end
+    end
+  end
+
+  test 'script mode drives input, captures named files and quits' do
+    with_look_clean do
+      look = Console::Look
+      look.instance_variable_set :@dir, 'shots/look/probe'
+      look.instance_variable_set :@script, look.parse_script(
+        "pointer 100 200\ncapture one\nwait 0\ncapture two\nquit\n")
+      look.instance_variable_set :@script_index, 0
+      look.instance_variable_set :@wait_ticks, 0
+      look.instance_variable_set :@captured, []
+      look.instance_variable_set :@done, false
+      Console.input.clear_script_input
+      begin
+        look.tick
+        Console.input.refresh
+        assert_almost_equal 100, Console.input.pointer[:x], 0.001
+        look.tick
+        paths = Console.pending_shots.map { |s| s[:path] }
+        assert_includes paths, 'shots/look/probe/one.png'
+        look.tick
+        look.tick
+        paths = Console.pending_shots.map { |s| s[:path] }
+        assert_includes paths, 'shots/look/probe/two.png'
+        look.tick
+        assert look.done?
+        assert_equal 2, look.captured.size
+      ensure
+        Console.input.clear_script_input
+      end
+    end
+  end
+
+  test 'the starter cart ships an art direction and a state capture script' do
+    text = DR.read_file 'samples/starter/app/main.rb'
+    assert_not_nil text
+    assert text.start_with?('# ART:'), 'starter main.rb starts with ART: sentence'
+    assert text.include?('transition: :slide')
+    assert text.include?('draw_particles')
+    cmds = Console::Look.parse_script DR.read_file('samples/starter/look.script')
+    names = []
+    cmds.each { |c| names << c[:name] if c[:cmd] == :capture }
+    assert names.any? { |n| n.include?('hover') }, 'captures a hover state'
+    assert names.any? { |n| n.include?('pressed') }, 'captures a pressed state'
+    assert names.any? { |n| n.include?('focus') }, 'captures a focus state'
+    assert names.any? { |n| n.include?('slide') }, 'captures a transition frame'
+    assert text.include?('transition: :slide')
+  end
+
+  # --- CLI switches --------------------------------------------------------
+
+  test 'hyphenated CLI switches normalize to underscore keys' do
+    raw = { :'look-dwell' => '90', :'look-script' => 'x.script',
+            :'shot-at' => '4', :hud => nil, :scene => 'play' }
+    norm = Console::CartLoader.normalize_cli raw
+    assert_equal '90', norm[:look_dwell]
+    assert_equal 'x.script', norm[:look_script]
+    assert_equal '4', norm[:shot_at]
+    assert norm.key?(:hud)
+    assert_equal 'play', norm[:scene]
+  end
+
+  test 'absolute shot paths are recognized' do
+    cl = Console::CartLoader
+    assert cl.absolute_path?('C:/shots/a.png')
+    assert cl.absolute_path?('C:\\shots\\a.png')
+    assert cl.absolute_path?('/tmp/a.png')
+    assert cl.absolute_path?('//server/share/a.png')
+    refute cl.absolute_path?('shots/a.png')
+    refute cl.absolute_path?('shot.png')
+  end
+
+  # --- audio rate guard ----------------------------------------------------
+
+  test 'sfx suppresses rapid repeats of the same sound only' do
+    args = FakeArgs.new
+    a = Console::Audio.new args
+    a.register :song, 'sounds/song.ogg'
+    first = a.sfx :song
+    assert_not_nil first
+    assert_nil a.sfx(:song), 'same-frame repeat is suppressed'
+    other = a.sfx :coin
+    assert_not_nil other, 'a different sound still plays'
+    bypass = a.sfx :song, gap: 0
+    assert_not_nil bypass, 'gap: 0 bypasses the guard'
+    assert_equal 2, args.outputs.sounds.size
+  end
+
+  test 'sfx_gap is configurable and reset clears one name' do
+    args = FakeArgs.new
+    a = Console::Audio.new args
+    a.register :song, 'sounds/song.ogg'
+    assert_not_nil a.sfx :coin
+    assert_nil a.sfx(:coin), 'synth fallback is rate limited too'
+    a.reset_sfx_gap :coin
+    assert_not_nil a.sfx(:coin), 'reset lets it play again'
+    a.sfx_gap = 0
+    a.register :blip, 'sounds/blip.wav'
+    assert_not_nil a.sfx :blip
+    assert_not_nil a.sfx(:blip), 'sfx_gap = 0 disables the guard'
+  end
+
+  # --- UI runtime state motion --------------------------------------------
+
+  test 'a held pointer down keeps a button pressed without clicking' do
+    with_script_input do
+      Console.ui.reset_motion
+      Console.input.script_pointer x: 50, y: 20, down: true
+      Console.input.refresh
+      Console.input.refresh
+      clear_emitted!
+      r = Console.ui.button x: 0, y: 0, w: 100, h: 40, text: 'GO',
+                            id: 'held_btn'
+      assert r[:pressed]
+      refute r[:clicked], 'held is not a new click edge'
+      body = skin_prim
+      assert_equal 96, skin_color(body)[:r], 'pressed uses the accent fill'
+    end
+  end
+
+  test 'button state motion eases over frames' do
+    with_script_input do
+      Console.ui.reset_motion
+      Console.input.script_pointer x: 900, y: 900, down: false
+      Console.input.refresh
+      Console.ui.button x: 0, y: 0, w: 100, h: 40, text: 'M', id: 'motion_btn'
+      rec = Console.ui.instance_variable_get(:@motion)['btn_motion_btn']
+      assert_not_nil rec
+      assert_almost_equal 0.0, rec[:h], 0.001
+      Console.input.script_pointer x: 50, y: 20
+      Console.input.refresh
+      rec[:at] = Kernel.tick_count - 4
+      r = Console.ui.button x: 0, y: 0, w: 100, h: 40, text: 'M',
+                            id: 'motion_btn'
+      assert r[:hover_t] > 0.0, 'hover motion advances after time passes'
+      assert r[:hover_t] < 1.0, 'halfway through the ease it is not complete'
+      rec[:at] = Kernel.tick_count - 20
+      r = Console.ui.button x: 0, y: 0, w: 100, h: 40, text: 'M',
+                            id: 'motion_btn'
+      assert_almost_equal 1.0, r[:hover_t], 0.001
+      Console.ui.reset_motion
     end
   end
 end

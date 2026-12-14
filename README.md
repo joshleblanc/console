@@ -114,12 +114,28 @@ game without playing through the front door:
 | `--scene <name>` | jump straight into a named scene |
 | `--hud` | start with the debug overlay on |
 | `--ticks <n>` | quit after n frames (headless smoke runs) |
-| `--shot <path>` | write a PNG of the last frames, then quit |
+| `--shot <path>` | write a PNG of the last frames, then quit (relative to the console directory; an absolute path aborts boot with an error) |
 | `--look <dir>` | screenshot every scene into `<dir>`, then quit (`bin/look`) |
 | `--look-dwell <n>` | frames each scene gets to settle before capture (45) |
+| `--look-script <file>` | run a scripted capture sequence instead of one shot per scene (`bin/look --script`) |
 
 `--list` covers the gallery — `carts/` and `samples/`; a cart kept elsewhere is
 still reachable by path, it just is not what the listing shows.
+
+### Look scripts
+
+`./bin/look <cart>` runs `<cart>/look.script` automatically when the cart has
+one; `--script <file>` (alias `--look-script`) runs another file. The script is
+one command per frame — `wait N`, `capture NAME`, `pointer X Y` (screen
+coordinates, bottom-left origin), `down`, `up`,
+`action NAME down|up|press|release`,
+`scene`/`goto NAME [transition TYPE] [duration N] [distance N]`,
+`push NAME [transparent] [dim N]`, `pop`, `transition TYPE [duration N]` and
+`quit`. It drives the same scripted input, scene controller and transition
+state a player would, so a single run can capture resting/hover/focus/pressed
+button states, mid-transition frames and effects. An unknown command warns and
+is skipped; a missing explicit script warns and ends the run without captures,
+which makes `bin/look` exit non-zero.
 
 On a headless machine, wrap the console in `xvfb-run -a`.
 
@@ -449,7 +465,8 @@ console/
 │   │   ├── animation.rb     frame animations and an animation state machine
 │   │   ├── audio.rb         sfx and music
 │   │   ├── camera.rb        world/screen transform
-│   │   ├── tween.rb         tweens, `after`, `every`
+│   │   ├── tween.rb         tweens, easings, stagger, `after`, `every`
+│   │   ├── particles.rb     bursts, shockwave rings and sparkles
 │   │   ├── scene.rb         scene stack and transitions
 │   │   ├── entity.rb        the entity store
 │   │   ├── ui.rb            widgets
@@ -459,7 +476,7 @@ console/
 │   │   ├── map.rb           LDTK level loading
 │   │   ├── body.rb          kinematic platformer body
 │   │   ├── testing.rb       the self-test harness
-│   │   ├── look.rb          screenshots every scene (--look, bin/look)
+│   │   ├── look.rb          scene captures and look.script (--look, bin/look)
 │   │   └── version.rb       the console's version string
 ├── carts/                   your gallery: one directory per cart of yours
 │   └── .keep/                the only part of it this repository tracks
@@ -655,6 +672,34 @@ Overlays stack: each scene is updated and drawn bottom to top, and
 > The hook is `render`, **not** `draw`: `draw` is the console's rendering object
 > (`draw.rect`, `draw.sprite`). A scene that defined `draw` would shadow it.
 
+#### Scene transitions
+
+A scene change can animate in declaratively, per scene definition, per call, or
+as a controller default:
+
+```ruby
+scene :play, PlayScene, transition: :slide, duration: 12
+goto :title, transition: :fade, duration: 10
+transition :rise, duration: 16, distance: 160   # default for later changes
+transition :none                                # clear the default
+```
+
+| type | motion |
+|---|---|
+| `:slide` | the incoming scene enters from the right (`distance:` defaults to the grid width) |
+| `:fade` | a black wash fades off the incoming scene |
+| `:rise` | the incoming scene enters from below (`distance:` defaults to 120) |
+
+Resolution order is the call option, then the scene definition, then the
+controller default. `duration:` is in ticks (default 14), `ease:` defaults to
+`:out_cubic`, and `transition: false` or `:none` turns it off. The transition
+is applied to the newly drawn top scene after its render — its primitives are
+shifted for slide/rise, or a fade scrim is appended — so it works on any cart
+without changing draw code. `push_scene` and `pop_scene` accept the same
+options. Read the live state with `transition_active?`, `transition_type`,
+`transition_progress` (0.0..1.0) and `transition_state`; an unknown transition
+warns and is ignored.
+
 ### Drawing
 
 ```ruby
@@ -675,6 +720,7 @@ draw.tracked 'STATUS', x: 24, y: 700, size_px: 14, spacing: 3
 draw.triangle [0, 0], [40, 0], [0, 40], :accent
 draw.circle x: 200, y: 120, r: 24, color: :accent
 draw.ellipse x: 200, y: 120, rx: 40, ry: 18, color: :warn, alpha: 180
+draw.ring   x: 200, y: 120, r: 48, thickness: 3, color: :accent
 draw.radial_gradient { x: 40, y: 40, w: 160, h: 160 }, :accent, nil
 draw.vgradient { x: 0, y: 0, w: 200, h: 100 }, :panel, :panel_d
 draw.hgradient { x: 0, y: 0, w: 200, h: 100 }, :black, :panel
@@ -692,7 +738,10 @@ and `draw.sprite` can texture one by passing destination vertices `x2:`, `y2:`,
 `source_x2:`/`source_y2:`/`source_x3:`/`source_y3:`). `draw.circle` and
 `draw.ellipse` draw an anti-aliased tinted disc from a cached generated
 texture: `x:`/`y:` is the centre, the radius comes from `r:`/`radius:`,
-`rx:`/`ry:` or a bounding `w:`/`h:`/`place:`. `draw.radial_gradient` draws a
+`rx:`/`ry:` or a bounding `w:`/`h:`/`place:`. `draw.ring` draws an
+anti-aliased hollow circle from a cached annulus texture — `r:`/`radius:` is the
+outer radius and `thickness:` (alias `t:`, default 2px) is the band width,
+centred on `x:`/`y:` or `cx:`/`cy:`. `draw.radial_gradient` draws a
 radial falloff with no asset file -- pass a `to` colour, or `nil`/`:transparent`
 to fade alpha to zero. `vgradient` and `hgradient` remain band stacks.
 
@@ -895,6 +944,16 @@ The defaults are all overridable:
   `:dark` background is refreshed for scene carts too, before a scene's own
   `background` call can override it.
 
+Buttons also carry runtime motion, not just state colours: hover lifts the
+plate 2px, press pushes it down 2px, keyboard focus draws a 2px accent ring, and
+the left accent bar grows with the state — all eased over about 8 ticks.
+**Pressed is a held state** while the pointer is down on the button (or
+`:accept` is held on a focused one) as well as the click frame. Hit testing
+uses the resting rect, so the lifted plate stays under the pointer. The
+returned hash also exposes `:pressed`, `:hover_t`, `:press_t` and
+`:focus_t` for a cart that wants to drive its own decoration from the same
+eased values.
+
 Each returns `:rect` plus what matters:
 
 ```ruby
@@ -968,6 +1027,29 @@ Actions: `:up :down :left :right :accept :cancel :pause :action_1 :action_2
 `Console::Input::ACTIONS`. On the keyboard `:action_1`/`:action_2` are Q/E
 (kept clear of WASD, which already drives the directions); on a pad they are
 L1/R1, and `:action_3`/`:action_4` are L2/R2.
+
+#### Scripted input
+
+`script_pointer` and `script_action` publish pointer and action state that
+outranks the hardware for the next frames. Pointer position and `down:` are
+sticky; `pressed:`/`released:` are one-frame edges, generated automatically
+when `down:` changes state. Actions work the same way with `held:`.
+
+```ruby
+script_pointer x: 200, y: 300       # move the invisible pointer
+script_pointer down: true           # one pressed frame, then held
+script_pointer down: false          # one released frame
+script_pointer x: 200, y: 300, pressed: true
+script_action :accept, held: true   # one pressed frame, then held
+script_action :accept, held: false
+clear_script_pointer
+clear_script_action :accept
+clear_script_input                  # drop pointer and all scripted actions
+```
+
+This is what `bin/look` scripts drive, and a cart's own scripted intro can use
+it to drive the same widgets a player would. `input.scripted_pointer?` reports
+whether a scripted pointer is active.
 
 ### Entities
 
@@ -1066,6 +1148,14 @@ Music is tracked under one key, so calling `music` again swaps the track instead
 of stacking loops. An unregistered sfx name plays the synth preset of the same
 name if there is one (below), and is otherwise skipped rather than crashing.
 
+Rapid repeats of the same sound are rate-limited so they do not stack: `sfx`
+remembers the last play time per name and suppresses calls within 70ms
+(`Console::Audio::SFX_GAP`). Different sounds never suppress each other. Set
+`audio.sfx_gap = 0.12` to change the window globally, pass `gap: 0` to a single
+`sfx` call to bypass it, or call `audio.reset_sfx_gap(:hit)` /
+`audio.reset_sfx_gap` to forget the last play time. The synthesized fallback is
+guarded the same way.
+
 #### Synthesized sound
 
 No sound files yet? `synth` builds retro sound effects from a waveform, so a
@@ -1152,6 +1242,27 @@ pausing overlay; `Console.particles.clear` drops them all.
 
 A cart can add its own:
 `Console::Particles::PRESETS[:confetti] = { color: %i[good bad accent], gravity: 0.05 }`.
+
+Shockwave rings and sparkle flashes share the same pool and are drawn by the
+same `draw_particles` call:
+
+```ruby
+ring x: 985, y: 281, max_r: 60, life: 22, thickness: 4, color: :accent2
+ring x: 985, y: 281, max_r: 92, life: 26, delay: 5, color: :accent
+sparkle x: 985, y: 281, size: 46, life: 18, color: :white
+```
+
+`ring` options: `x:`, `y:`, `r:` (start radius, 0), `max_r:` (80), `life:`
+(24), `thickness:` (3), `color:` (`:white`), `alpha:` (220), `delay:` (0),
+`ease:` (`:out_cubic`). `sparkle` takes `x:`, `y:`, `size:` (28, final ring
+radius), `life:` (18), `thickness:` (2), `color:`, `alpha:` (255), `delay:`
+and `ease:`, and draws an expanding ring plus a fading core. Both step with the
+tweens, so they freeze under a pausing overlay. Effects draw in the order rings
+→ sparkles → particles through the ordered primitives, so calling
+`draw_particles` before a HUD keeps the HUD above them.
+`Console.particles.clear` drops particles, rings and sparkles;
+`Console.particles.effect_count` counts all three while `count` counts
+particles only.
 
 ### Levels (LDTK)
 
@@ -1306,8 +1417,22 @@ after(30) { spawn Enemy, x: 100, y: 100 }
 every(60, immediate: true) { next_wave }
 ```
 
-Easings: `:linear :in :out :in_out :smooth :elastic :bounce`. `loops: n` replays
-the tween n times; add `yoyo: true` to alternate direction instead.
+Easings: `:linear :in :out :in_out :smooth :in_cubic :out_cubic :in_out_cubic
+:out_back :elastic :bounce`. `:out_back` overshoots past its target and settles
+back. `Console::Tween.ease(:out_cubic, 0.5)` evaluates a named curve directly
+for motion that is not a property tween. `loops: n` replays the tween n times;
+add `yoyo: true` to alternate direction instead.
+
+`stagger` tweens the same property on each target, starting each one
+`stagger:` ticks after the last (default 4), with an optional base `delay:`:
+
+```ruby
+stagger cards, :x, from: 0, to: 400, in: 20, stagger: 6
+stagger cards, %i[x y], to: [100, 100], in: 20, delay: 4
+```
+
+Passing an array of properties tweens each target's properties together (the
+same as `tween_all`). It returns the list of created tween handles.
 
 Timers and tweens run on the console's own clock, which stops while a pausing
 `push_scene` overlay is up: a pause freezes them rather than letting them
@@ -1345,6 +1470,7 @@ These live in `samples/`, and are the carts the console ships with.
 | Cart | What it shows |
 |---|---|
 | `hello` | the smallest interesting cart; no assets, generated textures |
+| `starter` | the tracked starter template: two scenes, runtime button states/motion, fade + slide transitions, rings/sparkles/bursts under the UI, and a `look.script` capture sequence |
 | `arcade` | a playable MVP: scenes, waves, shooting, camera, shake, tweens, pause overlay, game over |
 | `widgets` | every UI widget, laid out as a live reference |
 | `ldtk` | LDTK end to end: loads a real `.ldtk` from its own `maps/`, spawns its entities, runs a body on its solids |
@@ -1357,7 +1483,9 @@ screenshot comes from `--shot`; `./bin/look <cart>` writes one per scene into
 [CART_STYLE.md](CART_STYLE.md)).
 
 They are samples, not your work: copy one into `carts/` to start from it
-rather than editing it where it lives.
+rather than editing it where it lives — `./bin/new-cart <name>` does exactly
+that with `samples/starter/`, renaming the class and title and copying its
+`look.script`.
 
 ---
 
@@ -1367,19 +1495,22 @@ rather than editing it where it lives.
 ./bin/run-test
 ```
 
-336 tests / 2213 assertions, executed **inside the real DragonRuby runtime** —
+389 tests / 2590 assertions, executed **inside the real DragonRuby runtime** —
 against the real renderer, the real output collections and the real mruby build,
 not a stand-in. The suite covers geometry, strings, palettes, the style tokens
 and type ramp, asset scoping and cart isolation, the sprite index and procedural
 generation, drawing and coordinate systems (including rounded and elevated
-surfaces), tweens and easing, scenes, entities, animation, the camera, widgets,
-input, cart selection and pinning, the `--look` capture loop, LDTK loading,
-platformer collision, and the runtime wiring.
+surfaces and rings), tweens and easing (including cubic, out-back and stagger),
+particles/rings/sparkles and their ordering under the UI, scenes and declarative
+transitions, entities, animation, the camera, widgets and their runtime state
+motion, input and scripted input, cart selection and pinning, the `--look`
+capture loop and look scripts, CLI key normalization, the sfx rate guard, the
+starter template, LDTK loading, platformer collision, and the runtime wiring.
 
 It prints a machine-readable summary:
 
 ```
-CONSOLE_TEST_STATUS=PASS TESTS=336 ASSERTIONS=2213 FAILURES=0
+CONSOLE_TEST_STATUS=PASS TESTS=389 ASSERTIONS=2590 FAILURES=0
 ```
 
 `./bin/smoke` additionally boots every cart headlessly and fails if any raises.

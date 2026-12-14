@@ -29,6 +29,14 @@
 # inside update never leaves the frame half-run. Each scene gets its own state
 # hash under `args.state.console.scenes[name]`, so leaving a scene and coming
 # back does not lose data.
+#
+# Transitions are declarative: name one on the scene definition, on the goto
+# call, or as a controller default, and the controller moves the new scene's
+# primitives itself -- no per-cart animation code.
+#
+#   scene :play, PlayScene, transition: :slide, duration: 14
+#   goto :title, transition: :fade
+#   Console.scenes.transition :rise       # default for later changes
 module Console
   # A registered scene definition.
   class SceneDef
@@ -50,6 +58,10 @@ module Console
   end
 
   class SceneController
+    TRANSITIONS = %i[slide fade rise].freeze
+    DEFAULT_TRANSITION_DURATION = 14
+    DEFAULT_RISE_DISTANCE = 120
+
     attr_reader :defs, :stack
     attr_accessor :current
 
@@ -64,6 +76,9 @@ module Console
       @pending_pop = false
       @pending_clear = false
       @pending_opts = {}
+      @pending_pop_opts = {}
+      @default_transition = nil
+      @transition = nil
       # Overlay options per pushed scene name: { pause:, transparent:, dim: }.
       @layers = {}
       @enter_hooks = {}
@@ -130,13 +145,51 @@ module Console
       !@pending.nil? || @pending_pop || @pending_clear
     end
 
-    # Replace the entire stack with `name`.
-    def goto(name)
+    # Replace the entire stack with `name`. Options may carry a transition
+    # (see `transition`): goto :play, transition: :slide, duration: 16.
+    def goto(name, options = {})
       @pending = name.to_sym
       @pending_push = false
       @pending_pop = false
       @pending_clear = false
+      @pending_opts = options || {}
       name
+    end
+
+    # --- transitions ------------------------------------------------------
+
+    # Set (or read, with no arguments) the default transition for later scene
+    # changes. Call with :none or false to clear it.
+    #
+    #   transition :slide, duration: 14
+    #   transition :fade
+    #   transition :rise, distance: 160
+    def transition(type = nil, options = {})
+      if type.nil? && options.size == 0
+        return @default_transition ? @default_transition.dup : nil
+      end
+      spec = type.is_a?(Hash) ? type : { transition: type }.merge(options)
+      @default_transition = parse_transition(spec)
+    end
+
+    # Is a transition currently moving the top scene?
+    def transition_active?
+      !@transition.nil?
+    end
+
+    def transition_type
+      @transition ? @transition[:type] : nil
+    end
+
+    # 0.0..1.0 through the active transition (0 when idle).
+    def transition_progress
+      return 0.0 unless @transition
+      p = @transition[:elapsed].to_f / @transition[:duration]
+      p > 1.0 ? 1.0 : p
+    end
+
+    def transition_state
+      @transition ? @transition.dup : nil
     end
 
     # Push a scene on top of the current one.
@@ -156,10 +209,11 @@ module Console
       name
     end
 
-    def pop
+    def pop(options = {})
       @pending_pop = true
       @pending_push = false
       @pending_clear = false
+      @pending_pop_opts = options || {}
       nil
     end
 
@@ -217,8 +271,13 @@ module Console
               Console.draw.rect x: 0, y: 0, w: @args.grid.w, h: @args.grid.h,
                                 color: :black, alpha: dim
             end
+            trans = i == top ? @transition : nil
+            prims = @args.outputs.primitives
+            mark = prims.size
             as_scene(name) { |inst, d| dispatch :render, inst, d }
+            apply_transition(trans, prims, mark) if trans
           end
+          advance_transition if @transition
         end
       end
 
@@ -385,11 +444,17 @@ module Console
 
       if @pending_pop
         @pending_pop = false
+        pop_opts = @pending_pop_opts
+        @pending_pop_opts = {}
         return if @stack.size <= 1
         top = @stack.pop
         @layers.delete top
         leave top
         @current = @stack.last
+        d = @defs[@current]
+        @transition = if pop_opts.key?(:transition)
+                        resolve_transition(pop_opts, d ? d.options : {})
+                      end
         # Resume, do not restart: re-activate the scene underneath WITHOUT
         # running `enter`. Setting @current_instance = nil and returning here is
         # what froze the screen -- every later dispatch then hit
@@ -402,11 +467,13 @@ module Console
       name = @pending
       @pending = nil
 
+      local_opts = @pending_opts
+      @pending_opts = {}
       if @pending_push
         @pending_push = false
         return if @stack.include?(name)
         @stack.push name
-        @layers[name] = @pending_opts
+        @layers[name] = local_opts
       else
         # `goto` replaces the stack: leave every scene on it, top first, so a
         # goto out of a pause overlay also runs the paused scene's `leave`.
@@ -422,7 +489,106 @@ module Console
       @history = @history.last(32)
       @current = @stack.last
       @current_instance = nil
+      d = @defs[@current]
+      @transition = resolve_transition(local_opts, d ? d.options : {})
       activate @current
+    end
+
+    # Parse the transition part of an options hash without resolving defaults.
+    # `transition:` may be a symbol or { type:, duration:, distance:, ease: }.
+    def parse_transition(options)
+      return nil unless options.is_a?(Hash)
+      raw = options[:transition]
+      spec = {}
+      if raw.is_a?(Hash)
+        raw.each { |k, v| spec[k] = v }
+        raw = spec.key?(:type) ? spec[:type] : spec[:kind]
+      end
+      extra = {}
+      %i[duration distance ease].each do |k|
+        if options.key?(k)
+          extra[k] = options[k]
+        elsif spec.key?(k)
+          extra[k] = spec[k]
+        end
+      end
+      { raw: raw }.merge(extra)
+    end
+
+    # Pick the transition for a scene change: the change's own option, then
+    # the scene definition, then the controller default.
+    def resolve_transition(local_opts, def_opts)
+      src = if local_opts.is_a?(Hash) && local_opts.key?(:transition)
+              parse_transition(local_opts)
+            elsif def_opts.is_a?(Hash) && def_opts.key?(:transition)
+              parse_transition(def_opts)
+            elsif @default_transition
+              @default_transition
+            end
+      return nil if src.nil?
+      raw = src[:raw]
+      return nil if raw.nil? || raw == false || raw.to_s == 'none'
+      type = raw.to_sym
+      unless TRANSITIONS.include?(type)
+        Console.warn "unknown transition #{raw} (have: slide, fade, rise)" if Console.respond_to?(:warn)
+        return nil
+      end
+      duration = src[:duration]
+      duration = DEFAULT_TRANSITION_DURATION if duration.nil?
+      duration = duration.to_i
+      return nil if duration < 1
+      distance = src[:distance]
+      if distance.nil?
+        distance = @args.grid.w.to_f if type == :slide
+        distance = DEFAULT_RISE_DISTANCE.to_f if type == :rise
+      end
+      { type: type, duration: duration, distance: (distance || 0).to_f,
+        ease: (src[:ease] || :out_cubic).to_sym, elapsed: 0 }
+    end
+
+    def apply_transition(tr, prims, mark)
+      return unless tr
+      p = tr[:elapsed].to_f / tr[:duration]
+      p = 1.0 if p > 1.0
+      e = Tween.ease(tr[:ease], p)
+      case tr[:type]
+      when :slide
+        shift_primitives prims, mark, tr[:distance] * (1.0 - e), 0.0
+      when :rise
+        shift_primitives prims, mark, 0.0, -tr[:distance] * (1.0 - e)
+      when :fade
+        a = ((1.0 - e) * 255.0).to_i
+        if a > 0
+          Console.draw.rect x: 0, y: 0, w: @args.grid.w, h: @args.grid.h,
+                            color: :black, alpha: a
+        end
+      end
+    end
+
+    def shift_primitives(prims, mark, dx, dy)
+      i = mark
+      while i < prims.size
+        prim = prims[i]
+        if prim.is_a?(Hash)
+          if dx != 0
+            prim[:x] = prim[:x] + dx if prim[:x]
+            prim[:x2] = prim[:x2] + dx if prim[:x2]
+            prim[:x3] = prim[:x3] + dx if prim[:x3]
+          end
+          if dy != 0
+            prim[:y] = prim[:y] + dy if prim[:y]
+            prim[:y2] = prim[:y2] + dy if prim[:y2]
+            prim[:y3] = prim[:y3] + dy if prim[:y3]
+          end
+        end
+        i += 1
+      end
+    end
+
+    def advance_transition
+      return unless @transition
+      @transition[:elapsed] += 1
+      @transition = nil if @transition[:elapsed] >= @transition[:duration]
     end
   end
 end

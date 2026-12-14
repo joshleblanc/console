@@ -24,6 +24,8 @@ module Console
       @text_buffer = []
       @device = :keyboard
       @text_enabled = false
+      @script_pointer = nil
+      @script_actions = {}
       ACTIONS.each { |a| @actions[a] = new_action }
     end
 
@@ -74,6 +76,7 @@ module Console
       set :action_4, pad_held?(:r2)
 
       refresh_pointer
+      apply_script_actions
 
       @device = args.inputs.last_active || @device
       # DragonRuby warns if args.inputs.text is read without text input being
@@ -165,6 +168,84 @@ module Console
       pointer_pressed? && pointer_inside?(r)
     end
 
+    # --- scripted input --------------------------------------------------
+
+    # Publish a pointer position and/or button state that outranks the
+    # hardware for the next frames. This is how ./bin/look captures hover and
+    # pressed states, and how a cart's own scripted intro can drive the same
+    # widgets a player would.
+    #
+    #   script_pointer x: 200, y: 300
+    #   script_pointer down: true          # one pressed frame, then held
+    #   script_pointer down: false         # one released frame
+    #   script_pointer pressed: true       # explicit edge with the same down
+    def script_pointer(options = {})
+      sp = @script_pointer ||= { active: false, x: 0.0, y: 0.0, down: false,
+                                 pressed_pending: false, released_pending: false }
+      sp[:active] = true
+      sp[:x] = options[:x].to_f if options.key?(:x)
+      sp[:y] = options[:y].to_f if options.key?(:y)
+      if options.key?(:down)
+        new_down = options[:down] ? true : false
+        if new_down && !sp[:down]
+          sp[:pressed_pending] = true
+        elsif !new_down && sp[:down]
+          sp[:released_pending] = true
+        end
+        sp[:down] = new_down
+      end
+      sp[:pressed_pending] = true if options[:pressed]
+      sp[:released_pending] = true if options[:released]
+      sp
+    end
+
+    def scripted_pointer?
+      !@script_pointer.nil? && @script_pointer[:active]
+    end
+
+    def clear_script_pointer
+      @script_pointer = nil
+      nil
+    end
+
+    # Publish an action state (held/pressed/released) that outranks hardware.
+    # `held:` edges produce pressed/released automatically; explicit
+    # `pressed:`/`released:` flags deliver a single-frame edge.
+    def script_action(action, options = {})
+      key = action.to_sym
+      st = @script_actions[key] ||= { held: false, pressed_pending: false,
+                                      released_pending: false }
+      if options.key?(:held)
+        new_held = options[:held] ? true : false
+        if new_held && !st[:held]
+          st[:pressed_pending] = true
+        elsif !new_held && st[:held]
+          st[:released_pending] = true
+        end
+        st[:held] = new_held
+      end
+      if options[:pressed]
+        st[:pressed_pending] = true
+        st[:held] = true unless options.key?(:held)
+      end
+      if options[:released]
+        st[:released_pending] = true
+        st[:held] = false unless options.key?(:held)
+      end
+      st
+    end
+
+    def clear_script_action(action)
+      @script_actions.delete action.to_sym
+      nil
+    end
+
+    def clear_script_input
+      @script_pointer = nil
+      @script_actions = {}
+      nil
+    end
+
     # --- text ------------------------------------------------------------
 
     # Characters typed since the last frame (requires DR.start_text_input).
@@ -223,6 +304,15 @@ module Console
     end
 
     def refresh_pointer
+      if @script_pointer && @script_pointer[:active]
+        sp = @script_pointer
+        @pointer = { x: sp[:x], y: sp[:y], down: sp[:down],
+                     pressed: sp[:pressed_pending],
+                     released: sp[:released_pending] }
+        sp[:pressed_pending] = false
+        sp[:released_pending] = false
+        return
+      end
       m = args.inputs.mouse
       x = m.x
       y = m.y
@@ -237,6 +327,18 @@ module Console
       pressed = m.key_down.left
       released = m.key_up.left
       @pointer = { x: x, y: y, down: down, pressed: pressed, released: released }
+    end
+
+    def apply_script_actions
+      @script_actions.each do |action, st|
+        a = @actions[action]
+        next unless a
+        a[:held] = st[:held]
+        a[:pressed] = st[:pressed_pending]
+        a[:released] = st[:released_pending]
+        st[:pressed_pending] = false
+        st[:released_pending] = false
+      end
     end
   end
 end

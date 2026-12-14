@@ -416,8 +416,14 @@ module Console
       end
     end
 
-    def goto(name)
-      Console.scenes.goto name
+    def goto(name, options = {})
+      Console.scenes.goto name, options
+    end
+
+    # Set a default transition for later scene changes:
+    #   transition :slide, duration: 14
+    def transition(type = nil, options = {})
+      Console.scenes.transition type, options
     end
 
     # push_scene :pause                                  paused, opaque
@@ -427,8 +433,8 @@ module Console
       Console.scenes.push name, options
     end
 
-    def pop_scene
-      Console.scenes.pop
+    def pop_scene(options = {})
+      Console.scenes.pop options
     end
 
     def unwind
@@ -456,6 +462,19 @@ module Console
 
     def input
       Console.input
+    end
+
+    # Scripted input outranks hardware: used by captures and scripted intros.
+    def script_pointer(options = {})
+      Console.input.script_pointer options
+    end
+
+    def script_action(action, options = {})
+      Console.input.script_action action, options
+    end
+
+    def clear_script_input
+      Console.input.clear_script_input
     end
 
     def ui
@@ -624,6 +643,10 @@ module Console
       Console.tweens.tween_all target, properties, options
     end
 
+    def stagger(targets, property, options = {})
+      Console.tweens.stagger targets, property, options
+    end
+
     def after(ticks, &block)
       Console.tweens.after ticks, &block
     end
@@ -644,7 +667,17 @@ module Console
       Console.particles.burst preset, options
     end
 
-    # Draw live particles. Call inside camera.apply for world space.
+    # A shockwave ring or a sparkle flash. See Console::Particles.
+    def ring(options = {})
+      Console.particles.ring options
+    end
+
+    def sparkle(options = {})
+      Console.particles.sparkle options
+    end
+
+    # Draw live particles, rings and sparkles. Call inside camera.apply for
+    # world space, and before the HUD so effects sit under it.
     def draw_particles
       Console.particles.draw Console.draw
     end

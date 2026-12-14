@@ -17,14 +17,21 @@ module Console
   class Audio
     SFX_KEY_PREFIX = 'sfx_'
     MUSIC_KEY = 'console_music'
+    # Minimum gap between two plays of the same sound, in seconds. A single
+    # click that fires a sound from both a press and a hover handler, or a
+    # burst of collisions in one frame, would otherwise stack ten copies into
+    # one distorted sample.
+    SFX_GAP = 0.07
 
     attr_reader :registry
-    attr_accessor :master_gain
+    attr_accessor :master_gain, :sfx_gap
 
     def initialize(args)
       @args = args
       @registry = {}
       @master_gain = 1.0
+      @sfx_gap = SFX_GAP
+      @last_sfx = {}
       @current_music = nil
       @current_music_name = nil
       @muted = false
@@ -77,9 +84,20 @@ module Console
     # A name with no registered file but a Synth preset plays the preset.
     def sfx(name, options = {})
       return nil if @muted
-      return synth(name, options) if !known(name) && Synth::PRESETS[name.to_sym]
+      key = name.to_s
+      gap = options.key?(:gap) ? options[:gap].to_f
+                                : (@sfx_gap.nil? ? SFX_GAP : @sfx_gap.to_f)
+      if !known(name) && Synth::PRESETS[name.to_sym]
+        return nil unless sfx_allowed?(key, gap)
+        @last_sfx[key] = sfx_now
+        synth_opts = options.dup
+        synth_opts.delete :gap
+        return synth(name, synth_opts)
+      end
       path = resolve name
       return nil unless path
+      return nil unless sfx_allowed?(key, gap)
+      @last_sfx[key] = sfx_now
       prim = { path: path,
                gain: (options[:gain] || 1.0).to_f * @master_gain }
       pitch = options[:pitch]
@@ -174,6 +192,32 @@ module Console
       @track_gain = value.to_f
       apply_track_gain
       @track_gain
+    end
+
+    # --- rate guard -------------------------------------------------------
+
+    # Seconds on the engine clock. The sfx gap is compared against this, so
+    # two calls in the same frame are always suppressed unless gap: 0.
+    def sfx_now
+      Kernel.tick_count / 60.0
+    end
+
+    def sfx_allowed?(key, gap)
+      return true if gap <= 0.0
+      last = @last_sfx[key]
+      return true if last.nil?
+      (sfx_now - last) >= gap
+    end
+
+    # Forget the last play time of one sound (or every sound), so it can
+    # sound again immediately. Handy in tests and after a hard scene reset.
+    def reset_sfx_gap(name = nil)
+      if name.nil?
+        @last_sfx = {}
+      else
+        @last_sfx.delete name.to_s
+      end
+      nil
     end
 
     # --- global -----------------------------------------------------------

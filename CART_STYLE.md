@@ -21,7 +21,10 @@ terms.
 ```
 
 `bin/look` boots the cart once, captures each scene after a settling period,
-and prints this file's checklist. Then read the PNGs and score them:
+and prints this file's checklist. A cart with a `look.script` (see
+`samples/starter/look.script`) runs that sequence instead: scripted pointer
+and action commands capture resting, hover, focus and held-pressed states,
+scene transitions and effects as named PNGs. Then read the PNGs and score them:
 
 1. Open every PNG in `shots/look/<cart>/`.
 2. Walk the checklist at the bottom of this file, on every image.
@@ -178,9 +181,14 @@ A primary action -- start, confirm, buy, continue -- is at least **52px** tall
 **6.2** Two primary actions are never adjacent. Put secondary actions between
 them, or move one to another screen.
 **6.3** Every control has four states: **resting**, **hover**, **focus**,
-**pressed**. Focus is visible without hover (keyboard/controller).
+**pressed**. Focus is visible without hover (keyboard/controller), and pressed
+is a held state while the pointer is down (or `:accept` is held on a focused
+control), not just the click frame. The console's `ui.button` does all four at
+runtime: state colour, a 2px plate lift on hover, a 2px press push, a growing
+accent bar and a 2px focus ring.
 **6.4** Every state change is accompanied by motion or a flash: a 120-200ms
-`tween`, a scale step, or an alpha flash. An instant jump is a bug.
+`tween` (about 8 ticks; `ui.button` eases its state over 8 ticks), a scale
+step, or an alpha flash. An instant jump is a bug.
 **6.5** Nothing overlaps: text rects do not intersect each other or a sprite,
 and no text leaves its container. `draw.text` and `ui.label` return the rect
 they drew -- assert against it while building, do not eyeball it.
@@ -220,8 +228,8 @@ cart -- the ramp replaces it.
 [ ] 9  targets: controls >= 40px tall, primary actions >= 52px
 [ ] 10 two primary actions are never adjacent
 [ ] 11 containment: nothing overlaps, no text leaves its container
-[ ] 12 states: resting/hover/focus/pressed for every control
-[ ] 13 every state change has motion or a flash
+[ ] 12 states: resting/hover/focus/pressed for every control (pressed while held)
+[ ] 13 every state change has motion or a flash (eased, not an instant jump)
 [ ] 14 banned: default-face body text, more than three type sizes, a flat
        single-colour background, colour-only state, empty rectangles as cards
 ```

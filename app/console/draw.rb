@@ -600,6 +600,38 @@ module Console
       circle(spec)
     end
 
+    # A hollow ring outline, anti-aliased from a cached runtime texture.
+    # `r:` is the outer radius; `thickness:` is the band width.
+    #
+    #   draw.ring x: 200, y: 120, r: 48, thickness: 3, color: :accent
+    #
+    # Rings are what shockwaves, selection pulses and focus halos are made
+    # of, so they are a first-class primitive rather than a stack of circles.
+    def ring(spec = {})
+      color = spec[:color] || :white
+      alpha = spec[:alpha]
+      radius = (spec[:r] || spec[:radius] || 0).to_f
+      thickness = spec.key?(:thickness) ? spec[:thickness] : spec[:t]
+      thickness = 2.0 if thickness.nil?
+      thickness = thickness.to_f
+      return { x: 0, y: 0, w: 0, h: 0 } if radius <= 0
+      thickness = radius if thickness > radius
+      cx = spec[:cx] || spec[:x] || 0.0
+      cy = spec[:cy] || spec[:y] || 0.0
+      box = transform({ x: cx - radius, y: cy - radius,
+                        w: radius * 2.0, h: radius * 2.0 })
+      return box if box[:w] <= 0 || box[:h] <= 0
+      q = ((thickness / radius) * 64.0).round
+      q = 1 if q < 1
+      q = 64 if q > 64
+      name = ring_texture(q)
+      prim = { x: box[:x], y: box[:y], w: box[:w], h: box[:h],
+               path: name, scale_quality_enum: 1 }
+      prim.merge!(Palette.to_hash(color, alpha))
+      emit(prim, :sprite)
+      box
+    end
+
     # A radial gradient filling `spec` -- no asset file, the falloff is a
     # cached runtime-generated texture the size of the rect. `from` is the
     # colour at the centre, `to` at the edge; a nil `to` fades alpha to
@@ -1295,6 +1327,40 @@ module Console
                 (cov * 255).to_i
               end
           pa.pixels[(py * wi) + px] = (a << 24) | 0x00FFFFFF
+        end
+      end
+      @textures[key] = name
+    end
+
+    def ring_texture(q)
+      key = "ring_#{q}"
+      cached = @textures[key]
+      return cached if cached
+      size = 128
+      name = self.class.next_texture_name('ring')
+      pa = @args.pixel_array(name)
+      pa.width = size
+      pa.height = size
+      ro = size / 2.0
+      ri = ro - q.to_f
+      cx = size / 2.0
+      cy = size / 2.0
+      size.times do |py|
+        size.times do |px|
+          dx = (px + 0.5) - cx
+          dy = (py + 0.5) - cy
+          d = Math.sqrt((dx * dx) + (dy * dy))
+          a_out = ro - d + 0.5
+          a_in = ri <= 0.0 ? 1.0 : (d - ri + 0.5)
+          cov = a_out < a_in ? a_out : a_in
+          a = if cov <= 0.0
+                0
+              elsif cov >= 1.0
+                255
+              else
+                (cov * 255).to_i
+              end
+          pa.pixels[(py * size) + px] = (a << 24) | 0x00FFFFFF
         end
       end
       @textures[key] = name

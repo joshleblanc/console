@@ -25,8 +25,13 @@ module Console
   class UI
     attr_reader :console
 
+    # Ticks a button state takes to ease to its new look. Short enough to
+    # read as instant response, long enough to see the motion.
+    MOTION_TICKS = 8
+
     def initialize(console)
       @console = console
+      @motion = {}
     end
 
     def draw
@@ -39,6 +44,48 @@ module Console
 
     def store
       @console.ui_store
+    end
+
+    # Per-widget eased state values, advanced from the engine clock. Keeping
+    # them out of the cart-facing store means a cart's own keys can never
+    # collide with the motion records. A widget first seen starts at rest, so
+    # a state that is already active animates in over MOTION_TICKS frames
+    # instead of popping.
+    def advance_motion(key, hover_t, press_t, focus_t)
+      @motion ||= {}
+      rec = @motion[key]
+      now = Kernel.tick_count
+      unless rec
+        rec = { h: 0.0, p: 0.0, f: 0.0, at: now }
+        @motion[key] = rec
+        return rec
+      end
+      dt = now - rec[:at]
+      rec[:at] = now
+      if dt > 0
+        step = dt.to_f / MOTION_TICKS
+        step = 1.0 if step > 1.0
+        rec[:h] = approach_value rec[:h], hover_t, step
+        rec[:p] = approach_value rec[:p], press_t, step
+        rec[:f] = approach_value rec[:f], focus_t, step
+      end
+      rec
+    end
+
+    def approach_value(current, target, step)
+      d = target - current
+      return target if d.abs <= 0.001
+      v = d > 0 ? current + step : current - step
+      return target if d > 0 && v > target
+      return target if d < 0 && v < target
+      v
+    end
+
+    # Test/debug hook: drop the motion records so the next frame starts from
+    # rest.
+    def reset_motion
+      @motion = {}
+      nil
     end
 
     # Resolve a widget's box from its options, honouring either `y:` (bottom-left
@@ -408,12 +455,22 @@ module Console
       end
       on_click.call(id) if clicked && on_click
 
+      # Pressed is a held state, not just the click edge: it lasts while the
+      # pointer is down on the button (or :accept is held on a focused one).
+      held_press = !disabled &&
+                   ((hovered && input.pointer_down?) ||
+                    (focused && input.held?(:accept)))
+      pressed = !disabled && (held_press || clicked)
+      motion = advance_motion key, hovered ? 1.0 : 0.0,
+                              pressed ? 1.0 : 0.0, focused ? 1.0 : 0.0
+      lift = (motion[:h] * 2.0) - (motion[:p] * 2.0)
+
       # The button lifts under the pointer. A control that gives no
       # feedback until you press it does not feel like a control, so the
       # hover is part of the default rather than an option.
       bg = if disabled
             Style.get(:panel_d)
-          elsif clicked
+          elsif pressed
             active_color
           elsif hovered
             hover_color
@@ -422,7 +479,7 @@ module Console
           else
             color
           end
-      lit = !disabled && (hovered || focused || clicked)
+      lit = !disabled && (hovered || focused || pressed)
 
       active_ink = if atc_given
                      active_text_color
@@ -433,7 +490,7 @@ module Console
                    end
       ink = if disabled
               Style.get(:muted)
-            elsif clicked
+            elsif pressed
               active_ink
             elsif hovered
               tc_given ? text_color : :white
@@ -446,7 +503,7 @@ module Console
                 Style.get(:muted)
               elsif sub_color
                 sub_color
-              elsif clicked
+              elsif pressed
                 active_ink
               else
                 Style.get(:muted)
@@ -462,15 +519,34 @@ module Console
       elev = if shadow && !disabled
                elevation.nil? ? :mid : elevation
              end
-      draw.panel r.merge(color: bg, border_color: border_c,
-                         radius: radius, elevation: elev)
-      # An accent bar on the left.
+      # The plate moves with the eased state: hover lifts it, press pushes it
+      # down. The hit rect r stays put so the pointer never loses the control.
+      plate = { x: r[:x], y: r[:y] + lift, w: r[:w], h: r[:h] }
+      draw.panel plate.merge(color: bg, border_color: border_c,
+                             radius: radius, elevation: elev)
+      # Keyboard focus shows a ring that breathes in with the motion value,
+      # a second signal alongside the colour change.
+      if !disabled && focused && motion[:f] > 0.02
+        pad = 2
+        ring = { x: plate[:x] - pad, y: plate[:y] - pad,
+                 w: plate[:w] + (pad * 2), h: plate[:h] + (pad * 2) }
+        draw.border ring.merge(color: accent || Style.get(:accent),
+                               alpha: (60 + (195 * motion[:f])).to_i), 2
+      end
+      # An accent bar on the left. It grows in with the hover/focus motion
+      # and thickens on press, so a state change is never colour-only.
       if lit && accent && w > 6
         my = h >= 12 ? 4 : 2
-        mh = h - (my * 2)
-        mw = w - 6 < 3 ? w - 6 : 3
+        bar_t = motion[:h]
+        bar_t = motion[:f] if motion[:f] > bar_t
+        bar_t = 1.0 if pressed
+        mh = (h - (my * 2)) * (0.35 + (0.65 * bar_t))
+        mw = 3 + (motion[:p] * 2.0).to_i
+        cap_w = w - 8
+        mw = cap_w if mw > cap_w
         if mh > 0 && mw > 0
-          draw.rect x: x + 3, y: y + my, w: mw, h: mh, color: accent
+          draw.rect x: x + 3, y: (y + lift + my) + (((h - (my * 2)) - mh) / 2.0),
+                    w: mw, h: mh, color: accent
         end
       end
 
@@ -490,18 +566,19 @@ module Console
       else
         cap_x = zone_l
       end
+      py = y + lift
       if sub.nil?
-        cap_y = y + (h / 2.0)
+        cap_y = py + (h / 2.0)
       else
         cap_m = draw.measure_text(text.to_s, cap_spec)
         sub_m = draw.measure_text(sub.to_s, sub_spec)
         block_h = cap_m[1] + 2 + sub_m[1]
-        block_top = y + ((h - block_h) / 2.0) + block_h
+        block_top = py + ((h - block_h) / 2.0) + block_h
         cap_y = block_top - (cap_m[1] / 2.0)
         sub_y = block_top - cap_m[1] - 2 - sub_m[1]
-        sub_y = y + 1 if sub_y < y + 1
-        cap_y = y + h - 2 if cap_y > y + h - 2
-        cap_y = y + 2 if cap_y < y + 2
+        sub_y = py + 1 if sub_y < py + 1
+        cap_y = py + h - 2 if cap_y > py + h - 2
+        cap_y = py + 2 if cap_y < py + 2
         draw.text sub.to_s, x: (a == :center ? cap_x : zone_l),
                   y: sub_y, anchor_x: (a == :center ? 0.5 : 0.0),
                   color: sub_c, size_px: sub_spec[:size_px],
@@ -519,7 +596,8 @@ module Console
       end
 
       { rect: r, hovered: hovered, focused: focused, clicked: clicked,
-        disabled: disabled, id: id, text: text }
+        pressed: pressed, disabled: disabled, id: id, text: text,
+        hover_t: motion[:h], press_t: motion[:p], focus_t: motion[:f] }
     end
 
     # A checkbox bound to console UI state. Returns the new value.

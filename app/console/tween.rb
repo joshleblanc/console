@@ -21,9 +21,13 @@ module Console
       out: ->(p) { 1.0 - ((1.0 - p) * (1.0 - p)) },
       in_out: ->(p) { p < 0.5 ? (2.0 * p * p) : (1.0 - (((-2.0 * p) + 2.0) ** 2) / 2.0) },
       smooth: ->(p) { p * p * (3.0 - (2.0 * p)) },
-      # elasticOut deliberately overshoots past 1 mid-curve; that is the point.
+      in_cubic: ->(p) { p * p * p },
+      out_cubic: ->(p) { 1.0 - ((1.0 - p) * (1.0 - p) * (1.0 - p)) },
+      in_out_cubic: ->(p) { p < 0.5 ? (4.0 * p * p * p) : (1.0 - (((-2.0 * p) + 2.0) ** 3) / 2.0) },
+      # Out-back deliberately overshoots past 1 mid-curve; that is the point.
       elastic: ->(p) { elastic_out p },
-      bounce: ->(p) { bounce p }
+      bounce: ->(p) { bounce p },
+      out_back: ->(p) { back_out p }
     }
 
     # Penner bounceOut. Each branch offsets the *original* progress exactly
@@ -43,6 +47,20 @@ module Console
         q = p - (2.625 / d)
         (n * q * q) + 0.984375
       end
+    end
+
+    # Out-back overshoot: the value passes its target, then settles back.
+    # s is the overshoot strength (2.2 is a visible but not cartoonish hop).
+    def self.back_out(p, s = 2.2)
+      q = p - 1.0
+      1.0 + (((s + 1.0) * q * q * q) + (s * q * q))
+    end
+
+    # Run a named easing curve directly. Handy for cart motion that is not a
+    # property tween (an overlay, a camera pull, a custom draw offset).
+    def self.ease(name, progress)
+      fn = EASINGS[name.to_sym] || EASINGS[:linear]
+      fn.call(progress)
     end
 
     # Penner elasticOut: anchored at 0 and 1, overshooting in between.
@@ -205,6 +223,35 @@ module Console
         spec[:from] = options[:from][i] if options[:from].is_a?(Array)
         spec[:to] = options[:to][i] if options[:to].is_a?(Array)
         tween target, prop, spec
+      end
+    end
+
+    # Tween the same property on each target, each one starting `stagger:`
+    # (default 4) ticks after the one before:
+    #
+    #   stagger cards, :x, from: 0, to: 400, in: 20, stagger: 6
+    #
+    # `delay:` offsets the whole sequence. Passing an array of properties
+    # tweens each target's properties together with tween_all.
+    def stagger(targets, property, options = {})
+      list = targets.is_a?(Array) ? targets : [targets]
+      step = options.key?(:stagger) ? options[:stagger] : (options[:step] || 4)
+      step = step.to_i
+      base = options[:delay] || 0
+      spec_base = {}
+      options.each do |k, v|
+        next if k == :stagger || k == :step || k == :delay
+        spec_base[k] = v
+      end
+      list.each_with_index.map do |target, i|
+        spec = {}
+        spec_base.each { |k, v| spec[k] = v }
+        spec[:delay] = base.to_i + (i * step)
+        if property.is_a?(Array)
+          tween_all target, property, spec
+        else
+          tween target, property, spec
+        end
       end
     end
 
