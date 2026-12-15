@@ -2489,7 +2489,7 @@ class RuntimeSuite
                   center overlaps? inside? percent strip row_at
                   ui_store camera background rand_between
                   asset assets_root shared_assets
-                  attach_body world_solids burst draw_particles synth]
+                  attach_body world_solids burst draw_particles synth duck unduck]
     missing = required.select { |m| !api.include?(m) }
     assert_equal 0, missing.size, "missing API methods: #{missing.join(', ')}"
   end
@@ -3630,6 +3630,93 @@ class AudioSuite
     e = @audio.sfx :coin, gap: 0
     assert e[:path].is_a?(String)
     assert_nil @audio.sfx(:no_file_no_preset)
+  end
+
+  test 'repeating the same track is a no-op' do
+    @audio.music :song
+    assert_equal :song, @audio.music(:song)
+    assert_almost_equal 1.0, @args.audio[Console::Audio::MUSIC_KEY][:gain], 0.001
+  end
+
+  test 'music without crossfade swaps tracks immediately' do
+    @audio.register :next_song, 'sounds/next.ogg'
+    @audio.music :song
+    @audio.music :next_song, gain: 0.7
+    assert_equal :next_song, @audio.music_name
+    assert_nil @args.audio[Console::Audio::MUSIC_FADE_KEY]
+    assert_almost_equal 0.7, @args.audio[Console::Audio::MUSIC_KEY][:gain], 0.001
+  end
+
+  test 'crossfade keeps both tracks alive and hands over smoothly' do
+    @audio.register :next_song, 'sounds/next.ogg'
+    @audio.music :song, gain: 0.8
+    old = @args.audio[Console::Audio::MUSIC_KEY]
+    # The engine mutates a queued entry and ignores a reused Hash.
+    old[:cptr] = :engine_pointer
+    old[:playtime] = 1.25
+    @audio.music :next_song, gain: 0.6, crossfade: 1.0
+    assert_equal :next_song, @audio.music_name
+    fade = @args.audio[Console::Audio::MUSIC_FADE_KEY]
+    refute_equal old, fade
+    assert_nil fade[:cptr]
+    assert_equal old[:input], fade[:input]
+    assert_almost_equal 1.25, fade[:playtime], 0.001
+    assert_almost_equal 0.0, @args.audio[Console::Audio::MUSIC_KEY][:gain], 0.001
+    30.times { @audio.update }
+    assert_almost_equal 0.6 * Math.sin(Math::PI * 0.25),
+                        @args.audio[Console::Audio::MUSIC_KEY][:gain], 0.01
+    assert_almost_equal 0.8 * Math.cos(Math::PI * 0.25), fade[:gain], 0.01
+    30.times { @audio.update }
+    assert_almost_equal 0.6, @args.audio[Console::Audio::MUSIC_KEY][:gain], 0.001
+    assert_nil @args.audio[Console::Audio::MUSIC_FADE_KEY]
+  end
+
+  test 'music_gain applies through a crossfade without restarting' do
+    @audio.register :next_song, 'sounds/next.ogg'
+    @audio.music :song, gain: 0.8
+    @audio.music :next_song, gain: 0.6, crossfade: 1.0
+    @audio.music_gain 0.5
+    @audio.update 1.0
+    assert_equal :next_song, @audio.music_name
+    assert_almost_equal 0.3, @args.audio[Console::Audio::MUSIC_KEY][:gain], 0.001
+  end
+
+  test 'duck dips the track and restores it' do
+    @audio.music :song, gain: 0.8
+    @audio.duck 0.25, duration: 0.5
+    assert @audio.ducking?
+    8.times { @audio.update }
+    assert_almost_equal 0.2, @args.audio[Console::Audio::MUSIC_KEY][:gain], 0.03
+    22.times { @audio.update }
+    assert_almost_equal 0.8, @args.audio[Console::Audio::MUSIC_KEY][:gain], 0.001
+    refute @audio.ducking?
+  end
+
+  test 'unduck restores the track and duck without music is ignored' do
+    assert_nil @audio.duck(0.5, duration: 1.0)
+    refute @audio.ducking?
+    @audio.music :song, gain: 0.8
+    @audio.duck 0.25, duration: 2.0
+    10.times { @audio.update }
+    assert_almost_equal 0.2, @args.audio[Console::Audio::MUSIC_KEY][:gain], 0.02
+    @audio.unduck
+    assert_almost_equal 0.8, @args.audio[Console::Audio::MUSIC_KEY][:gain], 0.001
+    refute @audio.ducking?
+  end
+
+  test 'stop_music clears a crossfade and a duck' do
+    @audio.register :next_song, 'sounds/next.ogg'
+    @audio.music :song, gain: 0.8
+    @audio.music :next_song, gain: 0.6, crossfade: 1.0
+    @audio.duck 0.3, duration: 1.0
+    @audio.stop_music
+    assert_nil @args.audio[Console::Audio::MUSIC_KEY]
+    assert_nil @args.audio[Console::Audio::MUSIC_FADE_KEY]
+    assert_nil @audio.music_name
+    refute @audio.music_playing?
+    refute @audio.ducking?
+    @audio.update
+    assert_nil @args.audio[Console::Audio::MUSIC_KEY]
   end
 end
 

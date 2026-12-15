@@ -1163,14 +1163,27 @@ console's starter art as a fallback.
 sfx :shoot
 sfx :hit, pitch: 0.8, gain: 0.5
 music :title
+music :level, gain: 0.6, crossfade: 0.8   # equal-power crossfade from :title
+duck 0.35, duration: 2.8                  # dip music under a sting, then restore
+unduck                                    # restore immediately (e.g. scene leave)
 music_gain 0.4            # master volume: the playing track and every sfx
 stop_music
 mute
 ```
 
 Music is tracked under one key, so calling `music` again swaps the track instead
-of stacking loops. An unregistered sfx name plays the synth preset of the same
-name if there is one (below), and is otherwise skipped rather than crashing.
+of stacking loops. Repeated calls with the current track are a no-op, so
+`music :title` in a scene's `enter` is safe. Pass `crossfade:` in seconds to
+fade the old track out while the new track fades in (also used as a fade-in on
+the first track); without it the swap is immediate. `Console::Audio#update`
+runs every frame from `Console.tick`, so crossfades and ducking advance even
+while a pause overlay freezes the scene. `duck factor, duration:` (or
+`duck factor: 0.35, duration: 2.8`) lowers the current track to `factor` of its
+normal volume with a short attack and release, then restores it; `unduck`
+cancels the dip at once. `track_gain` sets the track's own level and
+`music_gain` scales everything. An unregistered sfx name plays the synth preset
+of the same name if there is one (below), and is otherwise skipped rather than
+crashing.
 
 Rapid repeats of the same sound are rate-limited so they do not stack: `sfx`
 remembers the last play time per name and suppresses calls within 70ms

@@ -159,6 +159,10 @@ module Console
     # 1. input snapshot
     input.refresh
 
+    # Music crossfades and ducking advance on the console's own clock, even
+    # while a pause overlay has frozen the scene underneath.
+    audio.update
+
     # debug overlay toggle
     if input.pressed?(:debug_toggle)
       @show_hud = !@show_hud
@@ -703,6 +707,15 @@ module Console
 
     def music_gain(value = nil)
       Console.audio.music_gain value
+    end
+
+    # duck 0.35, duration: 1.2 / duck factor: 0.35, duration: 1.2
+    def duck(factor = 0.35, options = {})
+      Console.audio.duck factor, options
+    end
+
+    def unduck
+      Console.audio.unduck
     end
 
     def mute
