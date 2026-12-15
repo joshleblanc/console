@@ -3718,6 +3718,66 @@ class AudioSuite
     @audio.update
     assert_nil @args.audio[Console::Audio::MUSIC_KEY]
   end
+
+  test 'file sfx owns one stable channel and a retrigger replaces it' do
+    first = @audio.sfx :song, gain: 0.8, pitch: 1.25
+    channel = Console::Audio::SFX_KEY_PREFIX + 'song'
+    assert first.equal?(@args.audio[channel]), 'sfx should live on its named channel'
+    assert first[:path].is_a?(String)
+    assert_almost_equal 0.8, first[:gain], 0.001
+    assert_almost_equal 1.25, first[:pitch], 0.001
+    # The engine adds :cptr to a queued entry; re-requesting must not reuse it.
+    first[:cptr] = :engine_pointer
+    second = @audio.sfx :song, gain: 0.4, gap: 0
+    refute first.equal?(second), 'retrigger should be a fresh entry'
+    assert_nil second[:cptr]
+    assert second.equal?(@args.audio[channel])
+    assert_equal 1, @args.audio.keys.size
+    @audio.register :blip, 'sounds/blip.wav'
+    third = @audio.sfx :blip
+    assert third.equal?(@args.audio[Console::Audio::SFX_KEY_PREFIX + 'blip'])
+    assert_equal 2, @args.audio.keys.size
+  end
+
+  test 'sfx preset fallback also uses its named channel' do
+    first = @audio.sfx :coin
+    channel = Console::Audio::SFX_KEY_PREFIX + 'coin'
+    assert first.equal?(@args.audio[channel])
+    first[:cptr] = :engine_pointer
+    second = @audio.sfx :coin, gap: 0
+    refute first.equal?(second)
+    assert_nil second[:cptr]
+    assert second.equal?(@args.audio[channel])
+    assert_equal 1, @args.audio.keys.size
+  end
+
+  test 'music treats symbol and string names as the same track' do
+    @audio.music :song, gain: 0.8
+    live = @args.audio[Console::Audio::MUSIC_KEY]
+    assert_equal :song, @audio.music('song')
+    assert live.equal?(@args.audio[Console::Audio::MUSIC_KEY])
+    assert_equal 1, @args.audio.keys.size
+  end
+
+  test 'finished crossfade and stop_music remove their channel keys' do
+    @audio.register :next_song, 'sounds/next.ogg'
+    @audio.music :song, gain: 0.8
+    @audio.music :next_song, gain: 0.6, crossfade: 0.5
+    assert @args.audio.key?(Console::Audio::MUSIC_FADE_KEY)
+    32.times { @audio.update }
+    refute @args.audio.key?(Console::Audio::MUSIC_FADE_KEY)
+    @audio.stop_music
+    refute @args.audio.key?(Console::Audio::MUSIC_KEY)
+    refute @args.audio.key?(Console::Audio::MUSIC_FADE_KEY)
+  end
+
+  test 'stop_all stops named sfx channels too' do
+    @audio.sfx :song
+    @audio.music :song
+    @audio.stop_all
+    refute @args.audio.key?(Console::Audio::SFX_KEY_PREFIX + 'song')
+    refute @args.audio.key?(Console::Audio::MUSIC_KEY)
+  end
 end
 
 class MapSuite
@@ -5327,7 +5387,8 @@ class Pass2Suite
     assert_not_nil other, 'a different sound still plays'
     bypass = a.sfx :song, gap: 0
     assert_not_nil bypass, 'gap: 0 bypasses the guard'
-    assert_equal 2, args.outputs.sounds.size
+    assert_equal 2, args.audio.keys.size,
+                 'named sfx replace their own channel instead of stacking'
   end
 
   test 'sfx_gap is configurable and reset clears one name' do

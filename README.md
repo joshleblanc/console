@@ -1172,12 +1172,16 @@ mute
 ```
 
 Music is tracked under one key, so calling `music` again swaps the track instead
-of stacking loops. Repeated calls with the current track are a no-op, so
+of stacking loops. Repeated calls with the current track are a no-op (names are
+compared as strings, so `:title` and `'title'` are the same track), so
 `music :title` in a scene's `enter` is safe. Pass `crossfade:` in seconds to
 fade the old track out while the new track fades in (also used as a fade-in on
-the first track); without it the swap is immediate. `Console::Audio#update`
-runs every frame from `Console.tick`, so crossfades and ducking advance even
-while a pause overlay freezes the scene. `duck factor, duration:` (or
+the first track); without it the swap is immediate. The outgoing track's fade
+channel is deleted from `args.audio` when the crossfade finishes (or as soon as
+another switch replaces it), so a faded-out track actually stops.
+`Console::Audio#update` runs every frame from `Console.tick`, so crossfades and
+ducking advance even while a pause overlay freezes the scene.
+`duck factor, duration:` (or
 `duck factor: 0.35, duration: 2.8`) lowers the current track to `factor` of its
 normal volume with a short attack and release, then restores it; `unduck`
 cancels the dip at once. `track_gain` sets the track's own level and
@@ -1185,13 +1189,18 @@ cancels the dip at once. `track_gain` sets the track's own level and
 of the same name if there is one (below), and is otherwise skipped rather than
 crashing.
 
-Rapid repeats of the same sound are rate-limited so they do not stack: `sfx`
-remembers the last play time per name and suppresses calls within 70ms
+Every named sound owns one stable channel in `args.audio` (`sfx_<name>`), so
+re-requesting a sound that is still playing replaces that copy instead of
+stacking a second one: a long sting such as a level-complete jingle can never
+pile up copies, while different sound names still play together. The engine
+removes a finished non-looping entry from `args.audio` on its own; `stop_all`
+clears any named channels still playing. Rapid repeats are also rate-limited:
+`sfx` remembers the last play time per name and suppresses calls within 70ms
 (`Console::Audio::SFX_GAP`). Different sounds never suppress each other. Set
 `audio.sfx_gap = 0.12` to change the window globally, pass `gap: 0` to a single
 `sfx` call to bypass it, or call `audio.reset_sfx_gap(:hit)` /
 `audio.reset_sfx_gap` to forget the last play time. The synthesized fallback is
-guarded the same way.
+guarded and channelled the same way.
 
 #### Synthesized sound
 
@@ -1220,7 +1229,9 @@ Presets: `:blip :click :coin :jump :land :shoot :hit :hurt :explode :powerup
 
 Each sound is computed once and cached, then played as a sample array (the
 engine's `input: [channels, rate, samples]` synthesis), so `mute` and
-`music_gain` apply as they do to sfx. Computing costs about 1ms per 20ms of
+`music_gain` apply as they do to sfx. Calling `synth` directly rotates through
+a small set of channels so synthesized layers can overlap; `sfx` always uses
+the sound's named channel instead. Computing costs about 1ms per 20ms of
 sound, paid on first play; to avoid a hitch from a long sound, warm it in
 `setup` with `Console::Synth.samples(Console::Synth::PRESETS[:gameover])`.
 

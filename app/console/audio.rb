@@ -1,8 +1,9 @@
 # Console::Audio -- sound effects and music.
 #
 # DragonRuby has no `play` method: you write into `args.audio` keyed by a symbol
-# of your choosing, or push a one-shot into `args.outputs.sounds`. This module
-# wraps both so a cart says `sfx(:jump)` and never touches a file path.
+# of your choosing. This module wraps that so a cart says `sfx(:jump)` and never
+# touches a file path. Every named sfx owns one stable channel, so asking for a
+# sound that is already playing replaces it instead of stacking another copy.
 #
 #   sfx :jump
 #   sfx :hit, pitch: 0.8, gain: 0.6
@@ -43,6 +44,7 @@ module Console
       @master_gain = 1.0
       @sfx_gap = SFX_GAP
       @last_sfx = {}
+      @sfx_channels = {}
       @current_music = nil
       @current_music_name = nil
       @track_gain = 1.0
@@ -107,18 +109,20 @@ module Console
         @last_sfx[key] = sfx_now
         synth_opts = options.dup
         synth_opts.delete :gap
-        return synth(name, synth_opts)
+        entry = synth_entry(name, synth_opts)
+        return nil unless entry
+        return play_sfx_entry(key, entry)
       end
       path = resolve name
       return nil unless path
       return nil unless sfx_allowed?(key, gap)
       @last_sfx[key] = sfx_now
-      prim = { path: path,
-               gain: (options[:gain] || 1.0).to_f * @master_gain }
+      entry = { input: path,
+                path: path,
+                gain: (options[:gain] || 1.0).to_f * @master_gain }
       pitch = options[:pitch]
-      prim[:pitch] = pitch.to_f if pitch
-      @args.outputs.sounds << prim
-      prim
+      entry[:pitch] = pitch.to_f if pitch
+      play_sfx_entry(key, entry)
     end
 
     # Play a synthesized one-shot: a Console::Synth preset and/or synth
@@ -130,19 +134,10 @@ module Console
         preset = nil
       end
       return nil if @muted
-      base = preset ? Synth::PRESETS[preset.to_sym] : {}
-      unless base
-        Console.warn "synth preset not found: #{preset}"
-        return nil
-      end
-      shape = base.merge options
-      shape.delete :gain
-      shape.delete :pitch
-      entry = { input: [1, Synth::RATE, Synth.samples(shape)],
-                gain: (options[:gain] || 1.0).to_f * @master_gain,
-                pitch: (options[:pitch] || 1.0).to_f }
+      entry = synth_entry(preset, options)
+      return nil unless entry
       # Finished one-shots leave args.audio on their own; rotating keys lets
-      # sounds overlap without growing the hash.
+      # direct synth calls overlap without growing the hash.
       @synth_n = ((@synth_n || 0) + 1) % 16
       @args.audio["console_synth_#{@synth_n}"] = entry
       entry
@@ -156,7 +151,8 @@ module Console
     # first track); without it the swap is immediate.
     def music(name, options = {})
       return nil if @muted
-      return @current_music_name if name == @current_music_name
+      current = @current_music_name
+      return current if !current.nil? && name.to_s == current.to_s
       path = resolve(name)
       unless path
         stop_music
@@ -169,7 +165,7 @@ module Console
       finish_fade_out
       if xfade > 0.0 && old
         old_gain = old[:gain].to_f
-        @args.audio[MUSIC_KEY] = nil
+        @args.audio.delete MUSIC_KEY
         # DragonRuby mutates a queued entry (it adds :cptr) and ignores any
         # later assignment of that same Hash to args.audio, so the outgoing
         # track needs a fresh entry. playtime keeps it playing where it was.
@@ -183,7 +179,7 @@ module Console
         @args.audio[MUSIC_FADE_KEY] = fade_entry
         @fade_out = { entry: fade_entry, from: old_gain, t: 0.0, duration: xfade }
       else
-        @args.audio[MUSIC_KEY] = nil
+        @args.audio.delete MUSIC_KEY
       end
       @track_gain = (options[:gain] || 1.0).to_f
       @fade_in = xfade > 0.0 ? { t: 0.0, duration: xfade } : nil
@@ -201,8 +197,8 @@ module Console
     end
 
     def stop_music
-      @args.audio[MUSIC_KEY] = nil
-      @args.audio[MUSIC_FADE_KEY] = nil
+      @args.audio.delete MUSIC_KEY
+      @args.audio.delete MUSIC_FADE_KEY
       @current_music = nil
       @current_music_name = nil
       @fade_in = nil
@@ -349,15 +345,45 @@ module Console
     # Stop everything this console owns, leaving other audio alone.
     def stop_all
       stop_music
+      @sfx_channels.each { |channel, _| @args.audio.delete channel }
+      @sfx_channels = {}
+      nil
     end
 
     private
 
     # Remove the outgoing crossfade track and forget the transition.
     def finish_fade_out
-      return unless @fade_out || @args.audio[MUSIC_FADE_KEY]
-      @args.audio[MUSIC_FADE_KEY] = nil
       @fade_out = nil
+      @args.audio.delete MUSIC_FADE_KEY
+      nil
+    end
+
+    # Give a one-shot its own stable, name-derived channel. Assigning a fresh
+    # Hash to a live key stops the copy already there and starts the new one,
+    # so re-requesting a sound replaces it instead of stacking a second copy.
+    # The engine mutates queued entries (adding :cptr), so each play needs a
+    # new Hash.
+    def play_sfx_entry(key, entry)
+      channel = SFX_KEY_PREFIX + key
+      @args.audio[channel] = entry
+      @sfx_channels[channel] = true
+      entry
+    end
+
+    # Build the args.audio entry for a synthesized preset/options hash.
+    def synth_entry(preset, options)
+      base = preset ? Synth::PRESETS[preset.to_sym] : {}
+      unless base
+        Console.warn "synth preset not found: #{preset}"
+        return nil
+      end
+      shape = base.merge options
+      shape.delete :gain
+      shape.delete :pitch
+      { input: [1, Synth::RATE, Synth.samples(shape)],
+        gain: (options[:gain] || 1.0).to_f * @master_gain,
+        pitch: (options[:pitch] || 1.0).to_f }
     end
 
     # Shape of the duck envelope at the current time: 1.0 outside a duck,
