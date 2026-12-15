@@ -352,11 +352,19 @@ The important part is what is *not* rewritten. DragonRuby loads the whole file
 into `Cvars["game_metadata.*"]`: the first six lines are read positionally
 (`devid`, `devtitle`, `gameid`, `gametitle`, `version`, `icon`), and every key
 after them is read by name and decides real behaviour — `hd`, `highdpi`,
-`orientation`, `aspect_mode`, `sprites_directory`. So the staged file is the
-console's file with those fields edited in place, never a freshly written
-six-line file. Writing one drops the rest, and the published build quietly stops
-matching the checkout you tested: a `highdpi=true` in the console metadata used to
-build at lowdpi with nothing to say so.
+`scale_quality`, `orientation`, `aspect_mode`, `sprites_directory`. So the
+staged file is the console's file with those fields edited in place, never a
+freshly written six-line file. Writing one drops the rest, and the published
+build quietly stops matching the checkout you tested: a `highdpi=true` in the
+console metadata used to build at lowdpi with nothing to say so.
+
+The console sets `scale_quality=1` (linear filtering) so sprites and label
+glyphs stay smooth when they are scaled or drawn below their source resolution;
+the engine default `0` is nearest-neighbour. A pixel-art cart that wants hard
+pixels overrides this per draw call with `scale_quality_enum: 0` (nearest) or
+`3` (pixel-art scaling) on `draw.sprite` / `draw.raw` (for example
+`draw.sprite path: :hero, x: 0, y: 0, scale_quality_enum: 3`), rather than
+reverting the shared metadata.
 
 A cart's `metadata/icon.png` also wins over the console's, which is how each cart
 ends up with its own icon instead of the console's.
@@ -718,6 +726,7 @@ draw.grid   x: 0, y: 0, w: 200, h: 100, cols: 8, rows: 4
 draw.bar    { x: 0, y: 0, w: 100, h: 10 }, 5, 10
 draw.tracked 'STATUS', x: 24, y: 700, size_px: 14, spacing: 3
 draw.triangle [0, 0], [40, 0], [0, 40], :accent
+draw.polygon  [[0, 0], [40, 0], [20, 30]], :accent
 draw.circle x: 200, y: 120, r: 24, color: :accent
 draw.ellipse x: 200, y: 120, rx: 40, ry: 18, color: :warn, alpha: 180
 draw.ring   x: 200, y: 120, r: 48, thickness: 3, color: :accent
@@ -735,7 +744,22 @@ keep one visual order instead of being split into separate category buckets.
 **Shapes without asset files.** `draw.triangle` fills a triangle in one call,
 and `draw.sprite` can texture one by passing destination vertices `x2:`, `y2:`,
 `x3:`, `y3:` (source vertices default to the texture's rectangle, or pass
-`source_x2:`/`source_y2:`/`source_x3:`/`source_y3:`). `draw.circle` and
+`source_x2:`/`source_y2:`/`source_x3:`/`source_y3:`). `draw.polygon` fills any
+closed polygon — convex, concave or self-crossing (even-odd) — with an
+anti-aliased edge:
+
+```ruby
+draw.polygon [[x0, y0], [x1, y1], [x2, y2]], :accent
+draw.polygon star_points, :pp_gold, 200
+```
+
+The points are `[x, y]` pairs in screen coordinates (camera transform
+applies). The coverage mask is rasterised once per shape with 8-subrow scanline
+sampling into a cached white texture and tinted through the sprite, so repeat
+draws are one cached sprite instead of a triangle fan with hard edges.
+Shapes whose longest side is over 512px are rasterised downscaled and drawn
+back with linear sampling; the call returns the bounding rect, or `nil` when
+fewer than three points are given. `draw.circle` and
 `draw.ellipse` draw an anti-aliased tinted disc from a cached generated
 texture: `x:`/`y:` is the centre, the radius comes from `r:`/`radius:`,
 `rx:`/`ry:` or a bounding `w:`/`h:`/`place:`. `draw.ring` draws an
@@ -1495,7 +1519,7 @@ that with `samples/starter/`, renaming the class and title and copying its
 ./bin/run-test
 ```
 
-389 tests / 2590 assertions, executed **inside the real DragonRuby runtime** —
+393 tests / 2630 assertions, executed **inside the real DragonRuby runtime** —
 against the real renderer, the real output collections and the real mruby build,
 not a stand-in. The suite covers geometry, strings, palettes, the style tokens
 and type ramp, asset scoping and cart isolation, the sprite index and procedural
@@ -1510,7 +1534,7 @@ starter template, LDTK loading, platformer collision, and the runtime wiring.
 It prints a machine-readable summary:
 
 ```
-CONSOLE_TEST_STATUS=PASS TESTS=389 ASSERTIONS=2590 FAILURES=0
+CONSOLE_TEST_STATUS=PASS TESTS=393 ASSERTIONS=2630 FAILURES=0
 ```
 
 `./bin/smoke` additionally boots every cart headlessly and fails if any raises.

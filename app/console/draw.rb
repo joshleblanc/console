@@ -523,6 +523,67 @@ module Console
       bounds_of_points([pa, pb, pc])
     end
 
+    # A filled polygon with an anti-aliased edge.
+    #
+    #   draw.polygon [[0, 0], [40, 0], [20, 30]], :accent
+    #   draw.polygon star_points, :pp_gold, 200
+    #
+    # The points are [x, y] pairs in screen coordinates (camera transforms
+    # apply) and describe any closed region: convex, concave or self-crossing
+    # (even-odd fill). The shape is rasterised once into a white coverage
+    # texture using 8-subrow scanline sampling with exact horizontal pixel
+    # coverage, cached by geometry, and tinted like any other sprite -- so a
+    # star has a soft edge instead of a staircase, and repeat draws are a
+    # single cached sprite. Shapes whose longest side exceeds 512px are
+    # rasterised at a reduced resolution and drawn back with linear sampling.
+    # Returns the bounding rect; fewer than three points emits nothing and
+    # returns nil.
+    def polygon(points, color = :white, alpha = nil)
+      return nil if points.nil? || points.size < 3
+      pts = []
+      min_x = nil
+      max_x = nil
+      min_y = nil
+      max_y = nil
+      points.each do |pt|
+        t = transform_point(pt[0], pt[1])
+        x = t[0]
+        y = t[1]
+        pts << [x, y]
+        min_x = x if min_x.nil? || x < min_x
+        max_x = x if max_x.nil? || x > max_x
+        min_y = y if min_y.nil? || y < min_y
+        max_y = y if max_y.nil? || y > max_y
+      end
+      x0 = min_x.floor
+      ytop = max_y.ceil
+      y0 = min_y.floor
+      w = max_x.ceil - x0
+      h = ytop - y0
+      box = { x: x0, y: y0, w: w, h: h }
+      return box if w <= 0 || h <= 0 || w > 4096 || h > 4096
+      mx = w > h ? w : h
+      scale = mx > 512 ? 512.0 / mx : 1.0
+      tw = (w * scale).round
+      th = (h * scale).round
+      tw = 1 if tw < 1
+      th = 1 if th < 1
+      local = []
+      pts.each do |pt|
+        u = ((pt[0] - x0) * scale * 2).round / 2.0
+        v = ((ytop - pt[1]) * scale * 2).round / 2.0
+        local << [u, v]
+      end
+      name = polygon_texture(local, tw, th)
+      prim = { x: x0, y: y0, w: w, h: h, path: name,
+               scale_quality_enum: scale == 1.0 ? 0 : 1 }
+      col = Palette.to_hash(color, alpha)
+      col[:a] = 255 if col[:a].nil?
+      prim.merge!(col)
+      emit(prim, :sprite)
+      box
+    end
+
     # A filled circle or ellipse. `x:`/`y:` is the CENTRE (or use `place:`
     # with a bounding box). Radius comes from `r:`/`radius:`, or `rx:`/`ry:`
     # for an ellipse, or `w:`/`h:` as the full bounding size.
@@ -1139,19 +1200,21 @@ module Console
     end
 
     # 4x4 supersampled coverage of a rounded rect within one texture pixel.
+    # Sixteen samples give the cached 9-slice skin 17 possible coverage levels
+    # per pixel instead of 5, so panel corners get a smooth arc rather than a
+    # four-step staircase. The skin is generated once per radius/colour pair
+    # and cached, so this costs nothing per frame.
     def sample_coverage(px, py, s, rad, inset, unused)
       hits = 0
-      ox = 0.25
-      oy = 0.25
-      2.times do |ix|
-        2.times do |iy|
-          x = px + ox + (ix * 0.5)
-          y = py + oy + (iy * 0.5)
+      4.times do |ix|
+        4.times do |iy|
+          x = px + 0.125 + (ix * 0.25)
+          y = py + 0.125 + (iy * 0.25)
           hits += 1 if point_in_rounded(x, y, inset, inset,
                                         s - (inset * 2), s - (inset * 2), rad)
         end
       end
-      hits / 4.0
+      hits / 16.0
     end
 
     # Draw a rounded surface as a 9-slice of the cached skin texture: nine
@@ -1288,6 +1351,95 @@ module Console
     end
 
     # --- runtime textures ------------------------------------------------
+
+    # Rasterise a closed polygon into a white coverage texture using
+    # 8-subrow scanline sampling with exact horizontal pixel coverage.
+    # Points are in top-down texture space (row 0 is the top row). Cached by
+    # the quantised geometry, so the expensive work happens once per shape.
+    def polygon_texture(pts, w, h)
+      key = "poly_#{w}x#{h}_" + pts.map { |p| "#{p[0]},#{p[1]}" }.join(';')
+      cached = @textures[key]
+      return cached if cached
+      n = pts.size
+      cov = Array.new(w * h, 0.0)
+      sub = 8
+      inv = 1.0 / sub
+      row = 0
+      while row < h
+        s = 0
+        while s < sub
+          sy = row + ((s + 0.5) * inv)
+          xs = []
+          i = 0
+          while i < n
+            a = pts[i]
+            b = pts[(i + 1) % n]
+            ay = a[1]
+            by = b[1]
+            if (ay > sy) != (by > sy)
+              xs << (a[0] + ((sy - ay) * (b[0] - a[0]) / (by - ay)))
+            end
+            i += 1
+          end
+          j = 1
+          while j < xs.size
+            v = xs[j]
+            k = j - 1
+            while k >= 0 && xs[k] > v
+              xs[k + 1] = xs[k]
+              k -= 1
+            end
+            xs[k + 1] = v
+            j += 1
+          end
+          j = 0
+          base = row * w
+          while j + 1 < xs.size
+            xa = xs[j]
+            xb = xs[j + 1]
+            j += 2
+            if xb > xa
+              xa = 0.0 if xa < 0.0
+              xb = w.to_f if xb > w
+              if xb > xa
+                pa_x = xa.floor
+                pb_x = xb.ceil - 1
+                pb_x = w - 1 if pb_x > w - 1
+                p = pa_x
+                while p <= pb_x
+                  left = p > xa ? p.to_f : xa
+                  right = (p + 1) < xb ? (p + 1).to_f : xb
+                  cov[base + p] += (right - left) * inv if right > left
+                  p += 1
+                end
+              end
+            end
+          end
+          s += 1
+        end
+        row += 1
+      end
+      name = self.class.next_texture_name('poly')
+      pa = @args.pixel_array(name)
+      pa.width = w
+      pa.height = h
+      pixels = Array.new(w * h, 0)
+      i = 0
+      while i < w * h
+        c = cov[i]
+        a = if c <= 0.0
+              0
+            elsif c >= 1.0
+              255
+            else
+              (c * 255.0 + 0.5).to_i
+            end
+        pixels[i] = (a << 24) | 0x00FFFFFF
+        i += 1
+      end
+      pa.pixels = pixels
+      @textures[key] = name
+    end
 
     def solid_texture
       name = :console_draw_solid_16

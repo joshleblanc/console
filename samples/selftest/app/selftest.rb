@@ -4017,6 +4017,97 @@ class Pass1Suite
     assert_equal 128, prim[:a]
   end
 
+  test 'draw.polygon emits a cached anti-aliased tinted coverage sprite' do
+    reset
+    pts = [[10, 20], [50, 20], [30, 50]]
+    b = Console.draw.polygon pts, :accent
+    prim = emitted_sprites.last
+    assert_equal :sprite, prim[:primitive_marker]
+    assert_equal 10, b[:x]
+    assert_equal 20, b[:y]
+    assert_equal 40, b[:w]
+    assert_equal 30, b[:h]
+    assert_equal 10, prim[:x]
+    assert_equal 20, prim[:y]
+    assert_equal 40, prim[:w]
+    assert_equal 30, prim[:h]
+    assert prim[:path].to_s.include?('console_poly_'),
+           "expected a generated polygon texture, got #{prim[:path].inspect}"
+    assert_equal 0, prim[:scale_quality_enum],
+                 'a 1:1 polygon is drawn with nearest sampling over its baked AA mask'
+    assert_equal 96, prim[:r]
+    assert_equal 200, prim[:g]
+    assert_equal 255, prim[:b]
+    assert_equal 255, prim[:a], 'a tinted polygon is opaque by default'
+    pa = $args.pixel_array(prim[:path])
+    assert_equal 40, pa.width
+    assert_equal 30, pa.height
+    assert_equal 255, alpha_of(pa.pixels[(15 * 40) + 20]), 'polygon interior is opaque'
+    assert_equal 0, alpha_of(pa.pixels[0]), 'outside the polygon is transparent'
+    partial = 0
+    i = 0
+    while i < pa.pixels.size
+      a = alpha_of(pa.pixels[i])
+      partial += 1 if a > 0 && a < 255
+      i += 1
+    end
+    assert partial > 0, 'the polygon edge must carry partial coverage, not a staircase'
+
+    reset
+    Console.draw.polygon pts, :good, 128
+    again = emitted_sprites.last
+    assert_equal prim[:path], again[:path], 'same geometry reuses the cached texture'
+    assert_equal 128, again[:a], 'alpha overrides the tint alpha'
+    assert_equal 96, again[:r], 'a different tint still reuses the white mask'
+
+    reset
+    other = Console.draw.polygon [[0, 0], [20, 0], [10, 20]], :accent
+    assert other
+    assert emitted_sprites.last[:path] != prim[:path],
+           'a different shape gets its own cached texture'
+  end
+
+  test 'draw.polygon fills concave shapes with even-odd coverage' do
+    reset
+    c = [[0, 0], [30, 0], [30, 10], [10, 10], [10, 20], [30, 20],
+         [30, 30], [0, 30]]
+    b = Console.draw.polygon c, :white
+    assert_equal 30, b[:w]
+    assert_equal 30, b[:h]
+    pa = $args.pixel_array(emitted_sprites.last[:path])
+    # Top-down texture: the notch is x 10..30, y 10..20.
+    assert_equal 0, alpha_of(pa.pixels[(15 * 30) + 20]),
+                 'the concave notch is left transparent'
+    assert_equal 255, alpha_of(pa.pixels[(15 * 30) + 5]),
+                 'the spine of the C is filled'
+    assert_equal 255, alpha_of(pa.pixels[(5 * 30) + 20]),
+                 'the top arm spans the full width'
+    assert_equal 255, alpha_of(pa.pixels[(25 * 30) + 20]),
+                 'the bottom arm spans the full width'
+  end
+
+  test 'draw.polygon rejects degenerate points and downscales oversized ones' do
+    reset
+    assert_nil Console.draw.polygon([[0, 0], [10, 10]], :accent)
+    assert_equal 0, emitted_primitives.size,
+                 'fewer than three points emits nothing'
+
+    reset
+    big = Console.draw.polygon [[0, 0], [1024, 0], [1024, 1024], [0, 1024]],
+                               :white
+    prim = emitted_sprites.last
+    assert_equal 1024, big[:w]
+    assert_equal 1024, prim[:w]
+    assert_equal 1024, prim[:h]
+    assert_equal 1, prim[:scale_quality_enum],
+                 'an oversized polygon is drawn back with linear sampling'
+    pa = $args.pixel_array(prim[:path])
+    assert pa.width <= 512 && pa.height <= 512,
+           "oversized polygon mask should cap at 512px, got #{pa.width}"
+    assert_equal 255, alpha_of(pa.pixels[((pa.height / 2) * pa.width) + (pa.width / 2)]),
+                 'the downscaled polygon still fills its interior'
+  end
+
   test 'draw.sprite expresses a triangle with x2/y2/x3/y3 and default source bounds' do
     reset
     Console.auto_sprite :pass1_tri, 24, 16, :white, :checker
@@ -4385,6 +4476,24 @@ class Pass1Suite
                        elevation: :mid, alpha: 0
     assert_equal 0, emitted_primitives.size,
                  'an alpha 0 panel draws nothing, not even a shadow'
+  end
+
+  test 'rounded panel skin corners use 4x4 coverage levels' do
+    reset
+    Console.draw.panel x: 0, y: 0, w: 100, h: 60, radius: 8,
+                       color: [10, 20, 30], border_color: :good
+    skin = skin_prim(emitted_sprites)
+    pa = $args.pixel_array(skin[:path])
+    s = pa.width
+    partial = {}
+    i = 0
+    while i < s * s
+      a = alpha_of(pa.pixels[i])
+      partial[a] = true if a > 0 && a < 255
+      i += 1
+    end
+    assert partial.size >= 6,
+           "expected 4x4 supersampled corner coverage, got #{partial.size} partial alpha levels"
   end
 
   # --- widgets: role and Style ------------------------------------------

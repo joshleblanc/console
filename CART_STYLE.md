@@ -197,6 +197,19 @@ wide is clickable across 384px.
 
 ---
 
+## Rendering quality
+
+The console's `metadata/game_metadata.txt` sets `scale_quality=1` (linear
+filtering), so scaled sprites and label glyphs stay smooth instead of
+nearest-neighbour shimmer. **Pixel-art carts override this per sprite** with
+`scale_quality_enum: 0` (nearest) or `scale_quality_enum: 3` (pixel-art
+scaling) on `draw.sprite` / `draw.raw`; never revert the shared metadata. Use
+`draw.polygon` for stars and other non-axis-aligned fills so their edges are
+anti-aliased like `draw.circle` and `draw.ring`, rather than a fan of
+hard-edged `draw.triangle` calls.
+
+---
+
 ## 7. Banned
 
 **7.1** Body text in DragonRuby's built-in face (pass `font:` only for the mono
