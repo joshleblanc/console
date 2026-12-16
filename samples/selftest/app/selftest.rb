@@ -5872,3 +5872,922 @@ class DefaultsSuite
     end
   end
 end
+
+# ---------------------------------------------------------------------------
+# Pixel mode: a low logical resolution, integer scaling, whole-pixel
+# positions, one fixed sixteen-colour palette and the console's own pixel
+# face. Every test turns pixel mode on and puts it back, so the rest of the
+# suite still runs in the desktop look.
+# ---------------------------------------------------------------------------
+class PixelSuite
+  include Console::Test
+
+  def with_pixel(w = 320, h = 180)
+    Console::Pixel.reset!
+    Console::Pixel.enable w, h
+    clear_emitted!
+    yield
+  ensure
+    Console::Pixel.disable
+    Console::Pixel.reset!
+    clear_emitted!
+  end
+
+  # --- resolution and scale ---------------------------------------------
+
+  test '320x180 fills 1280x720 at exactly 4x' do
+    with_pixel(320, 180) do
+      assert Console::Pixel.on?
+      assert_equal 4, Console::Pixel.scale
+      assert_equal 0, Console::Pixel.origin_x
+      assert_equal 0, Console::Pixel.origin_y
+      assert_equal 320, Console.logical_grid.w
+      assert_equal 180, Console.logical_grid.h
+    end
+  end
+
+  test 'the scale is the largest integer that fits, and the rest is centred' do
+    with_pixel(300, 200) do
+      assert_equal 3, Console::Pixel.scale
+      assert_equal 190, Console::Pixel.origin_x
+      assert_equal 60, Console::Pixel.origin_y
+    end
+    with_pixel(256, 144) do
+      assert_equal 5, Console::Pixel.scale
+    end
+  end
+
+  test 'logical rects snap to whole pixels and multiply by the scale' do
+    with_pixel do
+      d = Console::Pixel.to_screen(x: 10.4, y: 20.6, w: 5.5, h: 3.2)
+      assert_equal 40, d[:x]
+      assert_equal 84, d[:y]
+      assert_equal 24, d[:w]
+      assert_equal 12, d[:h]
+    end
+  end
+
+  test 'a device point maps back to the logical pixel under it' do
+    with_pixel(300, 200) do
+      # origin (190, 60), scale 3
+      assert_equal [0, 0], Console::Pixel.to_logical(190, 60)
+      assert_equal [1, 1], Console::Pixel.to_logical(193, 63)
+      assert_equal [2, 2], Console::Pixel.to_logical(198, 68)
+    end
+  end
+
+  # --- palette -----------------------------------------------------------
+
+  test 'the palette is sixteen named colours' do
+    Console::Pixel.reset!
+    assert_equal 16, Console::Pixel::COLORS.size
+    assert_equal 16, Console::Pixel.names.size
+    Console::Pixel.names.each do |name|
+      rgb = Console::Pixel.colors[name]
+      assert_equal 3, rgb.size
+      rgb.each { |c| assert_between c, 0, 255 }
+    end
+  end
+
+  test 'every console colour token resolves to one of the sixteen' do
+    with_pixel do
+      sixteen = Console::Pixel.colors.values
+      Console::Palette::COLORS.each_key do |token|
+        rgb = Console::Pixel.rgb token
+        assert_not_nil rgb, "#{token} has no pixel colour"
+        assert_includes sixteen, rgb, "#{token} is off the pixel palette"
+      end
+    end
+  end
+
+  test 'a swap retargets a token and a retune changes a colour' do
+    with_pixel do
+      Console::Pixel.palette swap: { accent: :gold }
+      assert_equal Console::Pixel::COLORS[:gold], Console::Pixel.rgb(:accent)
+      assert_equal :gold, Style.get(:accent),
+                   'a swap reaches the tokens the helpers default to'
+      Console::Pixel.palette colors: { gold: [1, 2, 3] }
+      assert_equal [1, 2, 3], Console::Pixel.rgb(:accent)
+      assert_equal [1, 2, 3], Console::Pixel.rgb(:gold)
+    end
+  end
+
+  test 'a swap of a colour name reaches the tokens that name it' do
+    with_pixel do
+      assert_equal :sky, Style.get(:accent)
+      Console::Pixel.palette swap: { sky: :gold }
+      assert_equal :gold, Style.get(:accent)
+    end
+  end
+
+  test 'a primary button fills with the swapped accent' do
+    with_pixel do
+      Console::Pixel.palette swap: { accent: :gold }
+      pointer = Console.input.pointer.dup
+      begin
+        Console.input.pointer[:x] = 900
+        Console.input.pointer[:y] = 900
+        Console.input.pointer[:pressed] = false
+        Console.ui_store.delete 'ui_focus'
+        Console.ui.button x: 10, y: 10, w: 60, h: 14, text: 'GO', id: 'px',
+                          primary: true
+        solids = emitted_primitives.select { |p| p[:primitive_marker] == :solid }
+        body = solids.max_by { |p| p[:w] }
+        assert_not_nil body, 'the button body should be a flat fill'
+        gold = Console::Pixel::COLORS[:gold]
+        assert_equal gold[0], body[:r]
+        assert_equal gold[1], body[:g]
+        assert_equal gold[2], body[:b]
+      ensure
+        Console.input.pointer.clear
+        pointer.each { |k, v| Console.input.pointer[k] = v }
+        Console.ui_store.delete 'ui_focus'
+      end
+    end
+  end
+
+  test 'a state tint never snaps back to the colour it tints' do
+    with_pixel do
+      gold = Console::Pixel::COLORS[:gold]
+      assert_equal gold, Console::Pixel.nearest([243, 193, 100]),
+                   'a plain snap would give the base colour back'
+      hover = Console::Pixel.tint :gold, :white, 0.22
+      assert hover != gold, 'a hover tint must be a different swatch'
+      assert_includes Console::Pixel.colors.values, hover
+      pressed = Console::Pixel.tint :gold, :dark, 0.2
+      assert pressed != gold, 'a pressed tint must be a different swatch'
+      assert_includes Console::Pixel.colors.values, pressed
+    end
+  end
+
+  test 'a primary button hover is a different swatch from its resting fill' do
+    with_pixel do
+      Console::Pixel.palette swap: { accent: :gold }
+      pointer = Console.input.pointer.dup
+      begin
+        Console.input.pointer[:pressed] = false
+        Console.ui_store.delete 'ui_focus'
+        Console.input.pointer[:x] = 900
+        Console.input.pointer[:y] = 900
+        Console.ui.button x: 10, y: 10, w: 60, h: 14, text: 'GO', id: 'hv',
+                          primary: true
+        rest = emitted_primitives.select { |p| p[:primitive_marker] == :solid }
+                                   .max_by { |p| p[:w] }
+        clear_emitted!
+        Console.input.pointer[:x] = 40
+        Console.input.pointer[:y] = 16
+        r = Console.ui.button x: 10, y: 10, w: 60, h: 14, text: 'GO', id: 'hv',
+                              primary: true
+        assert r[:hovered]
+        hov = emitted_primitives.select { |p| p[:primitive_marker] == :solid }
+                                  .max_by { |p| p[:w] }
+        assert_not_nil hov, 'the hovered button body should be a flat fill'
+        assert [rest[:r], rest[:g], rest[:b]] != [hov[:r], hov[:g], hov[:b]],
+               'hover must not be the resting swatch'
+      ensure
+        Console.input.pointer.clear
+        pointer.each { |k, v| Console.input.pointer[k] = v }
+        Console.ui_store.delete 'ui_focus'
+      end
+    end
+  end
+
+  test 'a blended colour snaps to the nearest palette colour' do
+    with_pixel do
+      assert_equal Console::Pixel::COLORS[:ink], Console::Pixel.nearest([10, 10, 20])
+      assert_equal Console::Pixel::COLORS[:bone], Console::Pixel.nearest([250, 250, 250])
+    end
+  end
+
+  test 'style tokens and the type ramp come from pixel mode' do
+    with_pixel do
+      assert_equal 0, Style.get(:radius)
+      assert_equal false, Style.get(:shadow)
+      assert_equal 8, Style.type(:body)[:px]
+      assert_equal 32, Style.type(:display)[:px]
+    end
+  end
+
+  # --- drawing -----------------------------------------------------------
+
+  test 'a rect is emitted in device pixels but returned in logical ones' do
+    with_pixel do
+      r = Console.draw.rect x: 10, y: 20, w: 30, h: 40, color: :accent
+      assert_equal 10, r[:x]
+      assert_equal 30, r[:w]
+      prim = emitted_primitives.last
+      assert_equal 40, prim[:x]
+      assert_equal 80, prim[:y]
+      assert_equal 120, prim[:w]
+      assert_equal 160, prim[:h]
+      sky = Console::Pixel::COLORS[:sky]
+      assert_equal sky[0], prim[:r]
+      assert_equal sky[1], prim[:g]
+      assert_equal sky[2], prim[:b]
+    end
+  end
+
+  test 'a fractional position lands on a whole logical pixel' do
+    with_pixel do
+      Console.draw.rect x: 10.4, y: 20.6, w: 5.5, h: 3.2, color: :white
+      prim = emitted_primitives.last
+      assert_equal 40, prim[:x]
+      assert_equal 84, prim[:y]
+      assert_equal 24, prim[:w]
+      assert_equal 12, prim[:h]
+    end
+  end
+
+  test 'a panel is a flat fill and a whole-pixel border, with no skin' do
+    with_pixel do
+      s = Console::Pixel.scale
+      Console.draw.panel x: 8, y: 8, w: 64, h: 32
+      solids = emitted_primitives.select { |p| p[:primitive_marker] == :solid }
+      fill = solids.max_by { |p| p[:w] * p[:h] }
+      assert_not_nil fill
+      assert_equal 32, fill[:x]
+      assert_equal 256, fill[:w]
+      # The border is four whole-logical-pixel rects. An engine :border is a
+      # hairline one DEVICE pixel wide however large the scale is.
+      assert_equal 0, emitted_borders.size
+      assert_equal 0, emitted_lines.size
+      edges = solids.select { |p| p[:w] == s || p[:h] == s }
+      assert_equal 4, edges.size, 'one rect per side'
+      edges.each { |e| assert_equal 255, e[:a], 'a pixel border is opaque' }
+      wide = edges.select { |e| e[:w] == 256 }
+      assert_equal 2, wide.size
+      wide.each { |e| assert_equal s, e[:h], 'top and bottom are one logical pixel thick' }
+      tall = edges.select { |e| e[:h] == 128 }
+      assert_equal 2, tall.size
+      tall.each { |e| assert_equal s, e[:w], 'the sides are one logical pixel thick' }
+      skins = emitted_sprites.select { |sp| sp[:path].to_s.include?('console_skin_') }
+      assert_equal 0, skins.size
+    end
+  end
+
+  test 'a border is whole logical pixels thick on screen, not a device hairline' do
+    with_pixel do
+      s = Console::Pixel.scale
+      Console.draw.border({ x: 0, y: 0, w: 20, h: 20, color: :accent }, 2)
+      assert_equal 0, emitted_borders.size,
+                   'an engine border is one device pixel whatever the scale'
+      solids = emitted_primitives.select { |p| p[:primitive_marker] == :solid }
+      assert_equal 8, solids.size, 'two rings of four rects'
+      solids.each do |p|
+        assert (p[:w] == s || p[:h] == s),
+               "every border rect is one logical pixel thick: #{p.inspect}"
+        assert_equal 255, p[:a], 'a pixel border is opaque'
+      end
+      outer = solids.select { |p| p[:w] == 80 || p[:h] == 80 }
+      inner = solids.select { |p| p[:w] == 72 || p[:h] == 72 }
+      assert_equal 4, outer.size
+      assert_equal 4, inner.size
+      # The second ring is inset by one logical pixel: scale device pixels.
+      assert_equal s, inner.map { |p| p[:x] }.min
+    end
+  end
+
+  test 'a line is whole logical pixels thick on screen, not a device hairline' do
+    with_pixel do
+      s = Console::Pixel.scale
+      Console.draw.line 10, 10, 30, 10, :accent, 1
+      assert_equal 0, emitted_lines.size
+      prim = emitted_primitives.last
+      assert_equal :solid, prim[:primitive_marker]
+      assert_equal 40, prim[:x]
+      assert_equal 40, prim[:y]
+      assert_equal 84, prim[:w], 'x 10 to x 30 inclusive, one logical pixel each'
+      assert_equal s, prim[:h], 'one logical pixel thick on screen'
+      assert_equal 255, prim[:a]
+      clear_emitted!
+      Console.draw.line 10, 10, 14, 14, :gold, 1
+      blocks = emitted_primitives.select { |p| p[:primitive_marker] == :solid }
+      assert_equal 5, blocks.size, 'a diagonal is walked pixel by pixel'
+      blocks.each do |b|
+        assert_equal s, b[:w]
+        assert_equal s, b[:h]
+        assert_equal 255, b[:a]
+      end
+    end
+  end
+
+  test 'pixel text renders in the exact palette colour, tinted once' do
+    with_pixel do
+      bone = Console::Pixel::COLORS[:bone]
+      Console.draw.text 'HI', x: 0, y: 0, color: :bone
+      glyphs = emitted_sprites
+      assert_equal 2, glyphs.size
+      # The atlas is white and the tint carries the colour, so a texel
+      # renders as white x tint = the tint. An atlas that were pre-coloured
+      # AND tinted would multiply the colour by itself and land off-palette.
+      pa = $args.pixel_array glyphs[0][:path]
+      cell = Console::PixelFont.cell 'H'
+      ink_at = ((cell[1] * Console::PixelFont::PITCH_H) * pa.width) +
+               (cell[0] * Console::PixelFont::PITCH_W)
+      assert_equal Console::Sprites.rgba([255, 255, 255], 255), pa.pixels[ink_at],
+                   'the atlas ink is white'
+      glyphs.each do |g|
+        assert_equal bone[0], g[:r]
+        assert_equal bone[1], g[:g]
+        assert_equal bone[2], g[:b]
+        rendered = [(255 * g[:r]) / 255, (255 * g[:g]) / 255, (255 * g[:b]) / 255]
+        assert_equal bone, rendered, 'white texel x tint is the palette colour'
+      end
+    end
+  end
+
+  test 'a focus ring is opaque, whole logical pixels, and still has motion' do
+    with_pixel do
+      s = Console::Pixel.scale
+      bone = Console::Pixel::COLORS[:bone]
+      pointer = Console.input.pointer.dup
+      motion = Console.ui.instance_variable_get(:@motion)
+      begin
+        Console.input.pointer[:x] = 900
+        Console.input.pointer[:y] = 900
+        Console.input.pointer[:pressed] = false
+        Console.ui_store['ui_focus'] = 'btn_ring'
+        # Focus fully eased in: the ring sits two logical pixels out.
+        motion['btn_ring'] = { h: 0.0, p: 0.0, f: 1.0, at: Kernel.tick_count }
+        clear_emitted!
+        Console.ui.button x: 10, y: 10, w: 60, h: 14, text: 'GO', id: 'ring',
+                          primary: true
+        ring = emitted_primitives.select do |p|
+          p[:primitive_marker] == :solid && [p[:r], p[:g], p[:b]] == bone
+        end
+        assert_equal 8, ring.size, 'two rings of four rects'
+        ring.each do |p|
+          assert_equal 255, p[:a], 'a pixel focus ring never alpha blends'
+          assert (p[:w] == s || p[:h] == s),
+                 'each ring rect is one logical pixel thick'
+        end
+        # Half way in, the ring is further out: motion without alpha.
+        motion['btn_ring'] = { h: 0.0, p: 0.0, f: 0.5, at: Kernel.tick_count }
+        clear_emitted!
+        Console.ui.button x: 10, y: 10, w: 60, h: 14, text: 'GO', id: 'ring',
+                          primary: true
+        half = emitted_primitives.select do |p|
+          p[:primitive_marker] == :solid && [p[:r], p[:g], p[:b]] == bone
+        end
+        assert half.size >= 8
+        assert_equal ((10 - 3) * s), half.map { |p| p[:x] }.min,
+                     'the ring closes in as focus eases in'
+      ensure
+        motion.delete 'btn_ring'
+        Console.input.pointer.clear
+        pointer.each { |k, v| Console.input.pointer[k] = v }
+        Console.ui_store.delete 'ui_focus'
+      end
+    end
+  end
+
+  test 'pointer_world uses the raw mouse outside pixel mode, the snapshot inside' do
+    cam = Console::Camera.new $args
+    pointer = Console.input.pointer.dup
+    begin
+      Console.input.pointer[:x] = 10
+      Console.input.pointer[:y] = 10
+      mouse = $args.inputs.mouse
+      expected = cam.to_world mouse.x, mouse.y
+      assert_equal expected, cam.pointer_world,
+                   'outside pixel mode the raw mouse still decides'
+      Console::Pixel.enable 320, 180
+      assert_equal cam.to_world(10, 10), cam.pointer_world,
+                   'in pixel mode the logical snapshot decides'
+    ensure
+      Console::Pixel.disable
+      Console::Pixel.reset!
+      Console.input.pointer.clear
+      pointer.each { |k, v| Console.input.pointer[k] = v }
+    end
+  end
+
+  test 'a circle is a hard disc on the logical grid' do
+    with_pixel do
+      r = Console.draw.circle x: 20, y: 20, r: 4, color: :gold
+      assert_equal 8, r[:w]
+      prim = emitted_sprites.last
+      assert_equal 0, prim[:scale_quality_enum]
+      assert_equal 32, prim[:w]
+      assert_equal 64, prim[:x]
+    end
+  end
+
+  test 'a triangle is rasterised on the logical grid' do
+    with_pixel do
+      box = Console.draw.triangle [0, 0], [16, 0], [0, 16], :accent
+      assert_equal 16, box[:w]
+      prim = emitted_sprites.last
+      assert_equal 0, prim[:scale_quality_enum]
+      assert_equal 64, prim[:w]
+    end
+  end
+
+  test 'a gradient band snaps to the palette' do
+    with_pixel do
+      Console.draw.vgradient({ x: 0, y: 0, w: 40, h: 40 }, :ink, :bone, 4)
+      sixteen = Console::Pixel.colors.values
+      emitted_primitives.each do |p|
+        next unless p[:primitive_marker] == :solid
+        assert_includes sixteen, [p[:r], p[:g], p[:b]]
+      end
+    end
+  end
+
+  # --- text --------------------------------------------------------------
+
+  test 'text is drawn from the pixel face, one glyph sprite per character' do
+    with_pixel do
+      r = Console.draw.text 'HI', x: 10, y: 20
+      assert_equal 0, emitted_labels.size
+      glyphs = emitted_sprites
+      assert_equal 2, glyphs.size
+      assert_equal 0, glyphs[0][:scale_quality_enum]
+      assert_equal 5, glyphs[0][:tile_w]
+      assert_equal 7, glyphs[0][:tile_h]
+      assert_equal 40, glyphs[0][:x]
+      assert_equal 80, glyphs[0][:y]
+      assert_equal 20, glyphs[0][:w]
+      assert_equal 28, glyphs[0][:h]
+      assert_equal 64, glyphs[1][:x]
+      assert_equal 11, r[:w]
+      assert_equal 7, r[:h]
+    end
+  end
+
+  test 'bold draws the glyph twice, one pixel apart' do
+    with_pixel do
+      Console.draw.text 'A', x: 0, y: 0, weight: :bold
+      assert_equal 2, emitted_sprites.size
+      assert_equal 4, emitted_sprites[1][:x] - emitted_sprites[0][:x]
+    end
+  end
+
+  test 'measure_text reports logical pixels at a whole number of font scales' do
+    with_pixel do
+      w, h = Console.draw.measure_text 'AB'
+      assert_equal 11, w
+      assert_equal 7, h
+      # :title is 24px, which is three font scales, and bold adds a pixel a
+      # glyph: (2 * 7 - 1) * 3 = 39.
+      w2, = Console.draw.measure_text 'AB', role: :title
+      assert_equal 39, w2
+    end
+  end
+
+  test 'the pixel face covers printable ASCII, seven rows of five cells' do
+    assert_equal 95, Console::PixelFont::GLYPHS.size
+    (32..126).each do |code|
+      ch = code.chr
+      rows = Console::PixelFont.glyph ch
+      assert_not_nil rows, "no glyph for #{ch.inspect}"
+      assert_equal 7, rows.size
+      rows.each { |row| assert_equal 5, row.size }
+    end
+  end
+
+  test 'a character the face does not have is skipped, with one warning' do
+    with_pixel do
+      begin
+        Console.draw.text "Aé", x: 0, y: 0
+        assert_equal 1, emitted_sprites.size
+        found = Console.warnings.select { |w| w[:text].include?('pixel font') }
+        assert found.size >= 1, 'the missing glyph is reported'
+      ensure
+        Console.warnings = Console.warnings.reject { |w| w[:text].include?('pixel font') }
+      end
+    end
+  end
+
+  test 'pixel text can be asked for outside pixel mode' do
+    begin
+      clear_emitted!
+      Console.draw.text 'HI', x: 0, y: 0, pixel: true
+      assert_equal 0, emitted_labels.size
+      assert_equal 2, emitted_sprites.size
+      assert_equal 0, emitted_sprites[0][:x]
+      assert_equal 5, emitted_sprites[0][:w]
+    ensure
+      clear_emitted!
+    end
+  end
+
+  test 'without pixel mode the look is unchanged: text is still a label' do
+    begin
+      clear_emitted!
+      Console.draw.text 'HI', x: 0, y: 0
+      assert_equal 1, emitted_labels.size
+      assert_equal 'font.ttf', emitted_labels.first[:font]
+      Console.draw.rect x: 10, y: 20, w: 30, h: 40
+      assert_equal 10, emitted_primitives.last[:x]
+      assert_equal 30, emitted_primitives.last[:w]
+    ensure
+      clear_emitted!
+    end
+  end
+
+  # --- input, camera, widgets -------------------------------------------
+
+  test 'a scripted pointer is already logical, so a widget hit-test works' do
+    with_pixel do
+      begin
+        Console.input.script_pointer x: 10, y: 10, down: true
+        Console.input.refresh
+        res = Console.ui.button x: 0, y: 0, w: 60, h: 14, text: 'OK', id: 'px_hit'
+        assert res[:clicked]
+        assert_equal 0, res[:rect][:x]
+        assert_equal 60, res[:rect][:w]
+        assert_equal 0, emitted_labels.size
+      ensure
+        Console.input.clear_script_pointer
+        Console.input.refresh
+      end
+    end
+  end
+
+  test 'a camera offsets in logical pixels' do
+    with_pixel do
+      cam = Console.camera
+      begin
+        cam.x = 100.0
+        cam.y = 50.0
+        cam.zoom = 1.0
+        cam.apply do
+          r = Console.draw.rect x: 110, y: 60, w: 8, h: 8, color: :accent
+          assert_equal 10, r[:x]
+          assert_equal 10, r[:y]
+          assert_equal 40, emitted_primitives.last[:x]
+          assert_equal 40, emitted_primitives.last[:y]
+        end
+      ensure
+        cam.x = 0.0
+        cam.y = 0.0
+      end
+    end
+  end
+
+  test 'the cart-facing API turns pixel mode on and defines a sprite' do
+    cart = Object.new
+    cart.extend Console::API
+    begin
+      cart.pixel_mode 320, 180
+      assert cart.pixel_mode?
+      cart.pixel_sprite :px_api, ['xx', 'oo'], palette: { 'x' => :ink, 'o' => :sky }
+      assert cart.pixel_sprite?(:px_api)
+      assert_equal [2, 2], Console::PixelSprite.size(:px_api)
+      cart.pixel_palette swap: { accent: :gold }
+      assert_equal Console::Pixel::COLORS[:gold], Console::Pixel.rgb(:accent)
+    ensure
+      Console::Pixel.disable
+      Console::Pixel.reset!
+    end
+  end
+
+  test 'the cart-facing API registers a tune' do
+    cart = Object.new
+    cart.extend Console::API
+    cart.tune :api_tune, bpm: 120, lead: 'c4:4'
+    assert Console.audio.tune?(:api_tune)
+    rendered = cart.render_tune :api_tune
+    assert_not_nil rendered
+    assert_equal Console::Tune::RATE, rendered[:rate]
+  end
+end
+
+# ---------------------------------------------------------------------------
+# Pixel sprites: a character grid plus a palette, rasterised once into a real
+# 1x texture and drawn at whole multiples with nearest-neighbour filtering.
+# ---------------------------------------------------------------------------
+class PixelSpriteSuite
+  include Console::Test
+
+  GRID = [
+    '..xx..',
+    '.xooX.',
+    'xoooo.',
+    '.xoo..',
+    '..xx..'
+  ]
+
+  PALETTE = { 'x' => :ink, 'o' => :sky, 'X' => :gold }
+
+  def with_pixel
+    Console::Pixel.reset!
+    Console::Pixel.enable 320, 180
+    clear_emitted!
+    yield
+  ensure
+    Console::Pixel.disable
+    Console::Pixel.reset!
+    clear_emitted!
+  end
+
+  def ink
+    Console::Sprites.rgba Console::Pixel::COLORS[:ink], 255
+  end
+
+  test 'a grid plus a palette becomes a 1x texture' do
+    with_pixel do
+      Console::PixelSprite.define $args, :px_hero, GRID, palette: PALETTE
+      assert Console::PixelSprite.defined?(:px_hero)
+      assert_equal [6, 5], Console::PixelSprite.size(:px_hero)
+      assert_equal 1, Console::PixelSprite.frame_count(:px_hero)
+      assert Console::PixelSprite.pixel?(:px_hero)
+      tex = Console::PixelSprite.texture(:px_hero)
+      assert Console::Sprites.generated?(tex)
+      pa = $args.pixel_array tex
+      assert_equal 6, pa.width
+      assert_equal 5, pa.height
+      # Row 0 is the TOP row of the grid: '..xx..' puts ink at x 2 and 3.
+      assert_equal ink, pa.pixels[2]
+      assert_equal ink, pa.pixels[3]
+      assert_equal 0, pa.pixels[0]
+    end
+  end
+
+  test 'a newline string with CRLF is the same grid' do
+    with_pixel do
+      Console::PixelSprite.define $args, :px_str, "..xx..\r\n.xooX.\r\n", palette: PALETTE
+      assert_equal [6, 2], Console::PixelSprite.size(:px_str)
+    end
+  end
+
+  test 'multi-frame sprites keep their frames in order' do
+    with_pixel do
+      frames = [GRID, ['.xx...', 'xoo...', 'oooo..', '.oo...', '..xx..']]
+      Console::PixelSprite.define $args, :px_run, frames: frames, palette: PALETTE
+      assert_equal 2, Console::PixelSprite.frame_count(:px_run)
+      assert Console::PixelSprite.framed?(:px_run)
+      a = Console::PixelSprite.texture(:px_run, 0)
+      b = Console::PixelSprite.texture(:px_run, 1)
+      refute_equal a, b
+      assert_equal b, Console::PixelSprite.texture(:px_run, 9)
+      Console.draw.sprite path: :px_run, x: 0, y: 0, frame: 1
+      assert_equal b, emitted_sprites.last[:path]
+    end
+  end
+
+  test 'a palette swap makes a variant without redrawing the grid' do
+    with_pixel do
+      Console::PixelSprite.define $args, :px_base, GRID, palette: PALETTE
+      Console::PixelSprite.define $args, :px_red, from: :px_base, swap: { 'o' => :wine }
+      Console::PixelSprite.define $args, :px_gold, from: :px_base, swap: { sky: :gold }
+      wine = Console::Sprites.rgba Console::Pixel::COLORS[:wine], 255
+      gold = Console::Sprites.rgba Console::Pixel::COLORS[:gold], 255
+      # Row 1 is '.xooX.': the first 'o' is at x 2, which is pixel 8.
+      assert_equal wine, $args.pixel_array(Console::PixelSprite.texture(:px_red)).pixels[8]
+      assert_equal gold, $args.pixel_array(Console::PixelSprite.texture(:px_gold)).pixels[8]
+      assert_equal [6, 5], Console::PixelSprite.size(:px_red)
+    end
+  end
+
+  test 'a colour-name swap resolves tokens and rgb, and warns on a miss' do
+    with_pixel do
+      begin
+        sky = Console::Pixel::COLORS[:sky]
+        wine = Console::Sprites.rgba Console::Pixel::COLORS[:wine], 255
+        # 'a' is painted with a console token that RESOLVES to sky and 'b'
+        # with an explicit rgb equal to sky: neither is written as :sky, and
+        # a swap by colour name has to find both.
+        Console::PixelSprite.define $args, :px_tok, ['abc'], palette: { 'a' => :accent, 'b' => sky.dup, 'c' => [1, 2, 3] }
+        Console::PixelSprite.define $args, :px_tok2, from: :px_tok, swap: { sky: :wine }
+        pa = $args.pixel_array Console::PixelSprite.texture(:px_tok2)
+        assert_equal wine, pa.pixels[0], 'a token that resolves to sky swaps'
+        assert_equal wine, pa.pixels[1], 'an explicit rgb equal to sky swaps'
+        assert_equal Console::Sprites.rgba([1, 2, 3], 255), pa.pixels[2],
+                     'another colour is left alone'
+        # A swap that matches nothing warns instead of silently doing nothing.
+        Console::PixelSprite.define $args, :px_miss, from: :px_tok, swap: { plum: :gold }
+        found = Console.warnings.select { |w| w[:text].include?('no character painted plum') }
+        assert_equal 1, found.size, 'a swap with no match warns'
+        miss = $args.pixel_array Console::PixelSprite.texture(:px_miss)
+        assert_equal Console::Sprites.rgba(sky, 255), miss.pixels[0],
+                     'a swap with no match changes nothing'
+      ensure
+        Console.warnings = Console.warnings.reject { |w| w[:text].include?('pixel_sprite') }
+      end
+    end
+  end
+
+  test 'a character with no palette entry is transparent and warns' do
+    with_pixel do
+      begin
+        Console::PixelSprite.define $args, :px_gap, ['ab'], palette: { 'a' => :ink }
+        pa = $args.pixel_array Console::PixelSprite.texture(:px_gap)
+        assert_equal ink, pa.pixels[0]
+        assert_equal 0, pa.pixels[1]
+        found = Console.warnings.select { |w| w[:text].include?("no palette colour for 'b'") }
+        assert_equal 1, found.size
+      ensure
+        Console.warnings = Console.warnings.reject { |w| w[:text].include?('pixel_sprite') }
+      end
+    end
+  end
+
+  test 'a pixel sprite draws at its own size, crisp, at whole multiples' do
+    with_pixel do
+      Console::PixelSprite.define $args, :px_draw, GRID, palette: PALETTE
+      r = Console.draw.sprite path: :px_draw, x: 10, y: 20
+      prim = emitted_sprites.last
+      assert_equal 6, r[:w]
+      assert_equal 5, r[:h]
+      assert_equal 40, prim[:x]
+      assert_equal 80, prim[:y]
+      assert_equal 24, prim[:w]
+      assert_equal 20, prim[:h]
+      assert_equal 0, prim[:scale_quality_enum]
+      clear_emitted!
+      Console.draw.sprite path: :px_draw, x: 10, y: 20, scale: 3
+      prim = emitted_sprites.last
+      assert_equal 72, prim[:w]
+      assert_equal 60, prim[:h]
+    end
+  end
+
+  test 'a fractional scale is rounded to a whole multiple' do
+    with_pixel do
+      Console::PixelSprite.define $args, :px_round, GRID, palette: PALETTE
+      # 1.6 rounds to 2 and 1.4 to 1: a texture pixel is never a fraction of
+      # a logical pixel, which is what would smear the grid.
+      r = Console.draw.sprite path: :px_round, x: 0, y: 0, scale: 1.6
+      assert_equal 12, r[:w]
+      assert_equal 48, emitted_sprites.last[:w]
+      clear_emitted!
+      r = Console.draw.sprite path: :px_round, x: 0, y: 0, scale: 1.4
+      assert_equal 6, r[:w]
+      assert_equal 24, emitted_sprites.last[:w]
+      clear_emitted!
+      # Anything under one still draws one texture pixel per logical pixel.
+      Console.draw.sprite path: :px_round, x: 0, y: 0, scale: 0.4
+      assert_equal 24, emitted_sprites.last[:w]
+    end
+  end
+
+  test 'a pixel sprite ignores rotation but keeps its flips' do
+    with_pixel do
+      Console::PixelSprite.define $args, :px_flip, GRID, palette: PALETTE
+      Console.draw.sprite path: :px_flip, x: 0, y: 0, angle: 45,
+                          flip_horizontally: true
+      prim = emitted_sprites.last
+      assert_nil prim[:angle]
+      assert_equal true, prim[:flip_horizontally]
+    end
+  end
+
+  test 'an unknown sprite name has no texture' do
+    assert_nil Console::PixelSprite.texture(:px_not_defined)
+    assert_equal 0, Console::PixelSprite.frame_count(:px_not_defined)
+    refute Console::PixelSprite.defined?(:px_not_defined)
+  end
+end
+
+# ---------------------------------------------------------------------------
+# Tunes: chiptune music written as data, rendered once to samples and played
+# through the existing music path (looping, crossfade, duck).
+# ---------------------------------------------------------------------------
+class TuneSuite
+  include Console::Test
+
+  class FakeArgs
+    attr_reader :audio, :outputs
+
+    def initialize
+      @audio = {}
+      @outputs = nil
+    end
+  end
+
+  def setup
+    @args = FakeArgs.new
+    @audio = Console::Audio.new @args
+  end
+
+  test 'note names, accidentals, octaves and frequencies parse' do
+    assert_almost_equal 440.0, Console::Tune.note_freq('a4'), 0.01
+    assert_almost_equal 261.63, Console::Tune.note_freq('c4'), 0.01
+    assert_almost_equal 277.18, Console::Tune.note_freq('c#4'), 0.01
+    assert_almost_equal 116.54, Console::Tune.note_freq('bb2'), 0.01
+    assert_almost_equal 220.0, Console::Tune.note_freq('220'), 0.01
+    assert_nil Console::Tune.note_freq('h4')
+    assert_nil Console::Tune.note_freq('')
+  end
+
+  test 'a pattern parses into notes, rests and drums with step lengths' do
+    events = Console::Tune.parse 'c4:4 .:2 k e5'
+    assert_equal 4, events.size
+    assert_equal :note, events[0][0]
+    assert_equal 4, events[0][2]
+    assert_equal :rest, events[1][0]
+    assert_equal 2, events[1][2]
+    assert_equal :drum, events[2][0]
+    assert_equal :kick, events[2][1]
+    assert_equal 1, events[2][2]
+    assert_equal 8, Console::Tune.steps_of(events)
+  end
+
+  test 'a tune renders to samples in range, at the right length' do
+    r = Console::Tune.render(bpm: 120, lead: 'c4:4 e4:4 g4:4 c5:4',
+                             bass: 'c3:16', drums: 'k:4 s:4 k:4 s:4')
+    assert_equal Console::Tune::RATE, r[:rate]
+    assert_nil r[:intro]
+    assert_equal 16, r[:steps]
+    # Sixteen sixteenths at 120bpm is four beats: two seconds.
+    assert_almost_equal 2.0, r[:seconds], 0.01
+    assert_equal (2.0 * Console::Tune::RATE).to_i, r[:loop].size
+    assert r[:loop].all? { |v| v >= -1.0 && v <= 1.0 }
+    assert r[:loop].any? { |v| v.abs > 0.1 }
+  end
+
+  test 'loop: splits an intro from the body that repeats' do
+    # 32 sixteenths at 120bpm is eight beats: four seconds, split at step 8.
+    r = Console::Tune.render(bpm: 120, lead: 'c4:8 e4:8 g4:8 c5:8', loop: 8)
+    assert_not_nil r[:intro]
+    assert_almost_equal 4.0, r[:seconds], 0.01
+    assert_equal (1.0 * Console::Tune::RATE).to_i, r[:intro].size
+    assert_equal (3.0 * Console::Tune::RATE).to_i, r[:loop].size
+    assert_almost_equal 3.0, r[:loop_seconds], 0.01
+  end
+
+  test 'a loop point at or past the last step is a whole-tune loop' do
+    whole = Console::Tune.render(bpm: 120, lead: 'c4:8 e4:8')
+    assert_nil whole[:intro]
+    # The tune is 16 steps long: a loop point at 16 or beyond it would leave
+    # nothing to repeat, so the whole tune repeats and there is no intro.
+    [0, 16, 64].each do |step|
+      r = Console::Tune.render(bpm: 120, lead: 'c4:8 e4:8', loop: step)
+      assert_nil r[:intro], "loop: #{step} leaves no intro"
+      assert_equal whole[:loop].size, r[:loop].size, "loop: #{step} repeats it all"
+      assert_almost_equal whole[:seconds], r[:loop_seconds], 0.01
+    end
+  end
+
+  test 'a voice hash overrides the wave and gain' do
+    quiet = Console::Tune.render(bpm: 120, lead: { pattern: 'c4:4', gain: 0.05 })
+    loud = Console::Tune.render(bpm: 120, lead: { pattern: 'c4:4', gain: 0.5 })
+    peak = lambda do |samples|
+      m = 0.0
+      samples.each { |v| m = v.abs if v.abs > m }
+      m
+    end
+    assert peak.call(quiet[:loop]) < peak.call(loud[:loop])
+  end
+
+  test 'a tune plays as looping music through the music path' do
+    @audio.tune :chip, bpm: 120, lead: 'c4:4 e4:4 g4:4 c5:4'
+    refute @audio.tune_rendered?(:chip)
+    entry = @audio.music :chip
+    assert @audio.tune_rendered?(:chip), 'the first play renders it'
+    assert_equal [1, Console::Tune::RATE, @audio.render_tune(:chip)[:loop]],
+                 entry[:input]
+    assert_equal true, entry[:looping]
+    assert_equal :chip, @audio.music_name
+    assert_equal entry, @args.audio[Console::Audio::MUSIC_KEY]
+    assert_equal 1.0, entry[:gain]
+  end
+
+  test 'a tune with a loop point plays its intro once, then the body' do
+    @audio.tune :intro, bpm: 120, lead: 'c4:4 e4:4 g4:4 c5:4', loop: 4
+    entry = @audio.music :intro
+    assert_equal false, entry[:looping]
+    assert @audio.pending_loop?
+    rendered = @audio.render_tune(:intro)
+    assert_equal rendered[:intro], entry[:input][2]
+    # Four steps at 120bpm is half a second; the clock advances a frame at a time.
+    40.times { @audio.update }
+    refute @audio.pending_loop?
+    live = @args.audio[Console::Audio::MUSIC_KEY]
+    assert_equal true, live[:looping]
+    assert_equal rendered[:loop], live[:input][2]
+  end
+
+  test 'a tune crossfades and ducks like any other track' do
+    @audio.tune :a, bpm: 120, lead: 'c4:8'
+    @audio.tune :b, bpm: 120, lead: 'e4:8'
+    @audio.music :a
+    @audio.music :b, crossfade: 0.5
+    assert_not_nil @args.audio[Console::Audio::MUSIC_FADE_KEY],
+                   'the old track fades out'
+    assert_equal :b, @audio.music_name
+    @audio.duck 0.25, duration: 2.0
+    20.times { @audio.update }
+    live = @args.audio[Console::Audio::MUSIC_KEY]
+    assert live[:gain] < 0.6, "ducked gain was #{live[:gain]}"
+    assert live[:gain] > 0.0
+  end
+
+  test 'a registered file wins over a tune of the same name' do
+    @audio.register :song, 'sounds/song.ogg'
+    @audio.tune :song, bpm: 120, lead: 'c4:4'
+    entry = @audio.music :song
+    assert entry[:input].is_a?(String), "expected a file, got #{entry[:input].inspect}"
+  end
+
+  test 'render_tune renders ahead of the first play and caches' do
+    @audio.tune :ahead, bpm: 120, lead: 'c4:4'
+    refute @audio.tune_rendered?(:ahead)
+    a = @audio.render_tune :ahead
+    assert @audio.tune_rendered?(:ahead)
+    assert a.equal?(@audio.render_tune(:ahead))
+    assert_nil @audio.render_tune(:no_such_tune)
+  end
+end

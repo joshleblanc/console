@@ -51,6 +51,21 @@ module Console
     # Resolve a color given as a symbol, [r,g,b], [r,g,b,a], or {r:,g:,b:,a:}.
     # Returns a hash ready to merge into a primitive.
     def to_hash(color, alpha = nil)
+      # In pixel mode every colour -- tokens included -- comes from the
+      # sixteen-colour pixel palette, so a cart cannot end up with panels and
+      # sprites in two different palettes.
+      rgb = Console::Pixel.on? ? Console::Pixel.rgb(color) : nil
+      rgb = legacy_rgb(color) if rgb.nil?
+      a = alpha
+      a = rgb[3] if a.nil? && rgb.size > 3
+      h = { r: rgb[0], g: rgb[1], b: rgb[2] }
+      h[:a] = a if a
+      h
+    end
+
+    # The pre-pixel colour table: a symbol, an [r,g,b] / [r,g,b,a] array or a
+    # {r:,g:,b:,a:} hash.
+    def legacy_rgb(color)
       rgb = if color.is_a?(Symbol)
               COLORS[color] || COLORS[:white]
             elsif color.is_a?(Array)
@@ -62,11 +77,7 @@ module Console
             else
               COLORS[:white]
             end
-      a = alpha
-      a = rgb[3] if a.nil? && rgb.size > 3
-      h = { r: rgb[0], g: rgb[1], b: rgb[2] }
-      h[:a] = a if a
-      h
+      rgb
     end
 
     # Convenience for the common "give me an [r, g, b]" case.

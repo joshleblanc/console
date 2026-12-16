@@ -171,8 +171,14 @@ module Console
 
     # Convert "y pixels down from the top of the screen" into the bottom-left
     # origin y that DragonRuby expects.
+    # The live screen a top-down helper measures against: the logical pixel
+    # screen in pixel mode, the device grid otherwise.
+    def live_grid
+      Console::Pixel.on? ? Console::Pixel.grid : $args.grid
+    end
+
     def top(y, grid = nil)
-      g = grid || $args.grid
+      g = grid || live_grid
       g.h - y
     end
 
@@ -180,7 +186,7 @@ module Console
     # screen. This is the shape you want for UI: "this panel starts 120px from
     # the top", instead of the far more error-prone "y = screen_h - 120 - h".
     def anchored_top(x, top_y, w, h, grid = nil)
-      g = grid || $args.grid
+      g = grid || live_grid
       { x: x, y: g.h - top_y - h, w: w, h: h }
     end
 
@@ -203,7 +209,7 @@ module Console
 
     # A full-width strip at `top_y`, `h` tall, running from the left edge.
     def strip(top_y, h, width = nil)
-      grid = $args.grid
+      grid = live_grid
       w = width || grid.w
       { x: 0, y: grid.h - top_y - h, w: w, h: h }
     end

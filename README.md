@@ -479,6 +479,10 @@ console/
 │   │   ├── entity.rb        the entity store
 │   │   ├── ui.rb            widgets
 │   │   ├── palette.rb       named colors
+│   │   ├── pixel.rb         pixel mode: logical grid, integer scale, palette
+│   │   ├── pixel_sprite.rb  sprites from a character grid + palette
+│   │   ├── pixel_font.rb    the console's own 5x7 pixel face
+│   │   ├── tune.rb          chiptune patterns rendered to samples
 │   │   ├── style.rb         visual tokens, type scale, themes (Console::Style)
 │   │   ├── str.rb           string helpers (mruby has no Regexp)
 │   │   ├── map.rb           LDTK level loading
@@ -1295,6 +1299,143 @@ the sound's named channel instead. Computing costs about 1ms per 20ms of
 sound, paid on first play; to avoid a hitch from a long sound, warm it in
 `setup` with `Console::Synth.samples(Console::Synth::PRESETS[:gameover])`.
 
+### Pixel mode: art and music from code
+
+One call in `setup` turns the whole cart into a deliberately low-resolution
+pixel-art game, with no image file, no font file and no audio file. Nothing in
+this section runs unless a cart asks for it: with pixel mode off, every helper
+behaves exactly as it did before.
+
+```ruby
+pixel_mode 320, 180                    # 320x180 logical pixels, drawn 4x
+pixel_mode 256, 144                    # 5x; 640x360 is 2x
+pixel_mode?                            # true while pixel mode is on
+
+pixel_palette swap: { accent: :gold }           # retarget a console colour token
+pixel_palette colors: { gold: [255, 208, 64] }  # retune one of the sixteen
+
+pixel_sprite :hero, grid, palette: { 'x' => :ink, 'o' => :sky }
+pixel_sprite :hero_run, frames: [grid_a, grid_b], palette: { 'x' => :ink, 'o' => :sky }
+pixel_sprite :hero_hurt, from: :hero, swap: { 'o' => :wine }   # by character
+pixel_sprite :hero_gold, from: :hero, swap: { sky: :gold }     # by colour name
+pixel_sprite? :hero                    # is this a grid sprite?
+draw_sprite :hero_run, x: 40, y: 60, scale: 2, frame: 1
+
+tune :overworld, bpm: 132,
+     lead: 'e5:2 g5:2 e5:2 c5:2', bass: 'c3:4 g2:4', drums: 'k:4 h:4 s:4 h:4',
+     loop: 16
+render_tune :overworld                  # render now, not at first play
+music :overworld, crossfade: 0.8        # the ordinary music path
+```
+
+#### Resolution
+
+`pixel_mode` fixes a logical screen and draws it at the largest integer scale
+that fits the window; what is left over is letterboxed and centred, and the fit
+is recomputed every frame, so a resized window never leaves a stale border.
+
+From then on every coordinate a cart writes is a logical pixel: draw calls, the
+rects they return, the pointer, the camera, the UI layout and scene transitions.
+Positions and sizes snap to whole logical pixels, and the one conversion to
+screen pixels happens inside the draw layer, so a logical pixel is always a
+square block of identical screen pixels.
+
+#### Palette
+
+Sixteen named colours, one shared table every helper reads: `ink night plum
+wine rust gold lime forest teal sky sea rose sand bone steel slate`. The
+console's own colour tokens (`:dark`, `:panel`, `:accent`, `:text` ...) are
+aliased onto it, so `color: :accent` and `Style.get(:accent)` mean a palette
+colour in pixel mode, and a cart's sprites, panels, particles and text cannot
+drift apart.
+
+`pixel_palette swap:` retargets a token, and it reaches the helpers that take
+their default from that token -- a primary button's fill, a focus ring.
+`pixel_palette colors:` retunes a colour. A colour the console blends itself (a
+gradient band, a hover tint) snaps to the nearest of the sixteen, and a
+control-state tint never snaps back to the colour it tints, so hover and pressed
+are always a different swatch. Alpha still blends, and is the one documented way
+to leave the palette; scene scrims and fades use it.
+
+#### Sprites from a grid
+
+A sprite is rows of characters plus a palette saying what each character is.
+The first row is the TOP row; `.` and a space are transparent; a character with
+no palette entry is transparent and warns once. The grid is rasterised once into
+a real 1x texture and drawn at whole multiples with nearest-neighbour filtering,
+so a 16x16 grid stays crisp at 4x. `scale:` is a whole multiple: a fractional
+one is rounded to the nearest (1.6 draws at 2, 1.4 at 1), because a texture
+pixel that is a fraction of a logical pixel smears the grid.
+
+`frames:` gives one name several grids, drawn with `frame:`. `from:` plus
+`swap:` makes a variant without redrawing the grid -- a red enemy and a green
+one from one sprite. Colours are palette names, console tokens or an explicit
+`[r, g, b]`. A swap by colour NAME is matched against what each palette entry
+RESOLVES to, so `{ sky: :gold }` also finds a character painted `:accent` or
+`[72, 176, 232]`; a swap that matches nothing warns instead of silently doing
+nothing.
+
+Rotation is deliberately not supported: a rotated pixel grid resamples into
+mush, so `angle` is ignored for a pixel sprite. Flips are exact and stay crisp;
+for turning, draw pre-drawn frames.
+
+#### Text
+
+In pixel mode every piece of text -- `draw.text`, `ui.button`, `ui.label`, the
+HUD -- is drawn from the console's own 5x7 pixel face, authored as data in the
+library, at a whole multiple of the glyph cell. Roles map to whole font scales:
+`:body`, `:small` and `:caption` are 8px (one line), `:heading` 16, `:title` 24,
+`:display` 32. Bold is drawn the way pixel artists draw it, the glyph twice one
+pixel apart. The atlas is opaque white and the colour is applied exactly once,
+as the sprite tint, so a glyph lands on the exact palette colour rather than on
+that colour multiplied by itself. The face covers printable ASCII (32..126);
+anything else is skipped,
+with one warning per character. Outside pixel mode a single call can still ask
+for the face with `pixel: true`, at the pixel ramp rather than the desktop type
+scale.
+
+#### Music from data
+
+A tune is a tempo plus a few voices, each a string of notes, rendered once into a
+mono sample array that the existing music path plays -- so looping, `crossfade:`,
+`duck`, `music_gain` and `stop_music` work exactly as they do for a file.
+
+A note is a name and octave (`c4`, `f#3`, `bb2`) or a frequency in Hz, with an
+optional length in sixteenth-note steps (`e5:2`, `c3:4`); a rest is `r`, `.`, `-`
+or `_`. The voices are `lead` (square), `arp`/`harmony` (thin square), `bass`
+(triangle) and `drums` (`k` kick, `s` snare, `h`/`x` hat, `o` open hat), plus any
+extra named voices under `voices:`. A voice is either its pattern or a hash that
+tunes it: `{ pattern:, wave:, duty:, gain:, sustain: }`. `loop: <step>` plays
+everything before that step once and repeats everything from it on; without it
+the whole tune repeats. A `loop:` step at or past the last step would leave
+nothing to repeat, so it is a whole-tune loop with no intro. `gain:` is the
+master level.
+
+Rendering is a per-sample loop, so a tune is rendered once -- at first play, or
+ahead of time with `render_tune` -- and cached. A long tune costs a noticeable
+moment the first time it is asked for. A registered audio file of the same name
+wins over a tune.
+
+#### What the helpers do in pixel mode
+
+Panels are a flat fill and a whole-pixel border (no rounded skin, no shadow, no
+translucent highlight), `glow_line` and `glow_circle` become hard-edged,
+borders, focus rings and `draw.line` are whole logical pixels in an opaque
+palette colour (alpha on them is ignored in pixel mode, so a fade is a scrim,
+and a focus ring closes in on its plate as focus eases instead of fading),
+`radial_gradient` and the console backdrop become flat fills, and a primary
+button drops its soft glow. Everything else -- the widgets, their state motion,
+scene transitions, particles, the camera -- is the same code, drawn on the
+logical grid.
+
+Behind these calls sit `Console::Pixel` (`rgb`, `nearest`, `tint`, `names`,
+`colors`, `aliases`, `token`, `style`, `to_screen`, `to_logical`),
+`Console::PixelSprite` (`names`, `texture`, `frame_count`, `size`,
+`palette_of`), `Console::PixelFont` (`measure`, `glyph`, `covers?`) and
+`Console::Tune` (`note_freq`, `parse`, `render`). `samples/lowres` is a whole
+cart written this way: grid sprites, the palette, pixel text, two tunes and
+`ui.button` controls.
+
 ### Camera
 
 ```ruby
@@ -1583,6 +1724,7 @@ These live in `samples/`, and are the carts the console ships with.
 | `widgets` | every UI widget, laid out as a live reference |
 | `ldtk` | LDTK end to end: loads a real `.ldtk` from its own `maps/`, spawns its entities, runs a body on its solids |
 | `selftest` | the console's own test suite, with its fixtures |
+| `lowres` | pixel mode end to end: grid sprites, the sixteen-colour palette, pixel text and two tunes, with no image or audio file |
 
 Each one owns the files it uses — `samples/arcade/sprites/`, `samples/ldtk/maps/`,
 `samples/selftest/fixtures/` — which is what makes them independent. A one-off
@@ -1603,7 +1745,7 @@ that with `samples/starter/`, renaming the class and title and copying its
 ./bin/run-test
 ```
 
-393 tests / 2630 assertions, executed **inside the real DragonRuby runtime** —
+468 tests / 3975 assertions, executed **inside the real DragonRuby runtime** —
 against the real renderer, the real output collections and the real mruby build,
 not a stand-in. The suite covers geometry, strings, palettes, the style tokens
 and type ramp, asset scoping and cart isolation, the sprite index and procedural
@@ -1613,12 +1755,14 @@ particles/rings/sparkles and their ordering under the UI, scenes and declarative
 transitions, entities, animation, the camera, widgets and their runtime state
 motion, input and scripted input, cart selection and pinning, the `--look`
 capture loop and look scripts, CLI key normalization, the sfx rate guard, the
-starter template, LDTK loading, platformer collision, and the runtime wiring.
+starter template, LDTK loading, platformer collision, pixel mode (resolution,
+palette swaps and state tints), grid sprites, the pixel face, tunes rendered to
+samples, and the runtime wiring.
 
 It prints a machine-readable summary:
 
 ```
-CONSOLE_TEST_STATUS=PASS TESTS=393 ASSERTIONS=2630 FAILURES=0
+CONSOLE_TEST_STATUS=PASS TESTS=468 ASSERTIONS=3975 FAILURES=0
 ```
 
 `./bin/smoke` additionally boots every cart headlessly and fails if any raises.

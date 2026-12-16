@@ -279,6 +279,24 @@ module Console
       generate(args, key, w || 16, h || 16, color, pattern)
     end
 
+    # Record a texture another module generated (a pixel-grid sprite, for
+    # instance) under a name, so it resolves, measures and draws like any
+    # other generated texture.
+    def register_generated(name, w, h)
+      key = name.to_s
+      @generated[key] = [w, h]
+      @registry[key] = key.to_sym
+      key.to_sym
+    end
+
+    # Point a NAME at a texture another module generated, without claiming
+    # the name is itself a texture. This is how a multi-frame pixel sprite
+    # answers to its own name (frame 0) and to a name per frame.
+    def register_alias(name, texture)
+      @registry[name.to_s] = texture
+      texture
+    end
+
     # Force-generate a texture, even if a file exists.
     def generate(args, name, w, h, color = :accent, pattern = :solid)
       key = name.to_s

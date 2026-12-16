@@ -142,7 +142,8 @@ module Console
     # --- pointer ---------------------------------------------------------
 
     # A single pointer abstraction covering mouse and first touch point.
-    # x/y are in screen space; use camera.to_world for world coordinates.
+    # x/y are in screen space (logical pixels in pixel mode); use
+    # camera.to_world for world coordinates.
     def pointer
       @pointer
     end
@@ -326,6 +327,15 @@ module Console
       down = m.button_left
       pressed = m.key_down.left
       released = m.key_up.left
+      # Pixel mode: the pointer is reported in LOGICAL pixels -- the pixel
+      # under the device point -- so it can be compared with the rects a cart
+      # builds. A scripted pointer is already written in the cart's own
+      # coordinates and passes through untouched.
+      if Pixel.on?
+        logical = Pixel.to_logical(x, y)
+        x = logical[0]
+        y = logical[1]
+      end
       @pointer = { x: x, y: y, down: down, pressed: pressed, released: released }
     end
 

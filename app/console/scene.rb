@@ -268,7 +268,8 @@ module Console
             name = @stack[i]
             dim = i > draw_from ? layer(name)[:dim].to_i : 0
             if dim > 0
-              Console.draw.rect x: 0, y: 0, w: @args.grid.w, h: @args.grid.h,
+              grid = Console.logical_grid
+              Console.draw.rect x: 0, y: 0, w: grid.w, h: grid.h,
                                 color: :black, alpha: dim
             end
             trans = i == top ? @transition : nil
@@ -300,7 +301,8 @@ module Console
       # respond_to? check and silently not draw at all.
       dispatch :render, inst, d
       return unless alpha.to_i > 0
-      draw_arg.rect x: 0, y: 0, w: @args.grid.w, h: @args.grid.h,
+      grid = Console.logical_grid
+      draw_arg.rect x: 0, y: 0, w: grid.w, h: grid.h,
                      color: :black, alpha: alpha
     end
 
@@ -539,8 +541,13 @@ module Console
       return nil if duration < 1
       distance = src[:distance]
       if distance.nil?
-        distance = @args.grid.w.to_f if type == :slide
-        distance = DEFAULT_RISE_DISTANCE.to_f if type == :rise
+        grid = Console.logical_grid
+        distance = grid.w.to_f if type == :slide
+        if type == :rise
+          # The default rise is a sixth of the screen, whatever the screen is:
+          # 120px at 720p, and 30 logical pixels at 320x180.
+          distance = Console::Pixel.on? ? (grid.h / 6.0) : DEFAULT_RISE_DISTANCE.to_f
+        end
       end
       { type: type, duration: duration, distance: (distance || 0).to_f,
         ease: (src[:ease] || :out_cubic).to_sym, elapsed: 0 }
@@ -553,16 +560,25 @@ module Console
       e = Tween.ease(tr[:ease], p)
       case tr[:type]
       when :slide
-        shift_primitives prims, mark, tr[:distance] * (1.0 - e), 0.0
+        shift_primitives prims, mark, device_shift(tr[:distance] * (1.0 - e)), 0.0
       when :rise
-        shift_primitives prims, mark, 0.0, -tr[:distance] * (1.0 - e)
+        shift_primitives prims, mark, 0.0, device_shift(-tr[:distance] * (1.0 - e))
       when :fade
         a = ((1.0 - e) * 255.0).to_i
         if a > 0
-          Console.draw.rect x: 0, y: 0, w: @args.grid.w, h: @args.grid.h,
+          grid = Console.logical_grid
+          Console.draw.rect x: 0, y: 0, w: grid.w, h: grid.h,
                             color: :black, alpha: a
         end
       end
+    end
+
+    # A transition moves primitives that are ALREADY emitted, so in pixel mode
+    # the distance is in device pixels: a whole number of logical pixels,
+    # times the integer scale.
+    def device_shift(d)
+      return d unless Console::Pixel.on?
+      d.round * Console::Pixel.scale
     end
 
     def shift_primitives(prims, mark, dx, dy)

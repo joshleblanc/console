@@ -53,6 +53,13 @@ module Console
       @duck = nil
       @muted = false
       @missing = []
+      @tunes = {}
+      @tune_cache = {}
+      # The audio module's own clock, in seconds, advanced by update. A tune
+      # with a loop point plays its intro once and swaps to the loop when the
+      # clock reaches the end of it.
+      @clock = 0.0
+      @pending_loop = nil
     end
 
     def args
@@ -75,6 +82,40 @@ module Console
 
     def music_library(hash)
       hash.each { |k, v| register "music_#{k}", v }
+    end
+
+    # Register a tune written as data (see Console::Tune). Nothing is rendered
+    # here: the first `music` call renders it, or `render_tune` does it ahead
+    # of time.
+    #
+    #   tune :overworld, bpm: 132, lead: 'e5:2 g5:2', bass: 'c3:4', drums: 'k:4'
+    def tune(name, spec = {})
+      @tunes ||= {}
+      @tunes[name.to_s] = spec
+      name
+    end
+
+    def tune?(name)
+      return false if @tunes.nil?
+      @tunes.key? name.to_s
+    end
+
+    def tunes
+      @tunes.nil? ? [] : @tunes.keys
+    end
+
+    # Render (and cache) a tune. Returns the render hash from Console::Tune,
+    # or nil when no tune of that name is registered.
+    def render_tune(name)
+      spec = @tunes.nil? ? nil : @tunes[name.to_s]
+      return nil if spec.nil?
+      @tune_cache ||= {}
+      @tune_cache[name.to_s] ||= Console::Tune.render(spec)
+    end
+
+    def tune_rendered?(name)
+      return false if @tune_cache.nil?
+      @tune_cache.key? name.to_s
     end
 
     def resolve(name)
@@ -153,8 +194,22 @@ module Console
       return nil if @muted
       current = @current_music_name
       return current if !current.nil? && name.to_s == current.to_s
-      path = resolve(name)
-      unless path
+      # A registered file wins; a tune of that name is the fallback, so a
+      # cart can ship a real track over a data one without renaming.
+      input = known(name) ? resolve(name) : nil
+      intro = nil
+      if input.nil? && tune?(name)
+        rendered = render_tune(name)
+        if rendered
+          input = [1, rendered[:rate], rendered[:loop]]
+          if rendered[:intro] && rendered[:intro].size > 0
+            intro = { input: [1, rendered[:rate], rendered[:intro]],
+                      seconds: rendered[:intro].size.to_f / rendered[:rate] }
+          end
+        end
+      end
+      unless input
+        resolve(name)
         stop_music
         @current_music_name = name
         return nil
@@ -183,12 +238,17 @@ module Console
       end
       @track_gain = (options[:gain] || 1.0).to_f
       @fade_in = xfade > 0.0 ? { t: 0.0, duration: xfade } : nil
-      entry = {
-        input: path,
-        looping: true,
-        gain: 0.0,
-        pitch: (options[:pitch] || 1.0).to_f
-      }
+      pitch = (options[:pitch] || 1.0).to_f
+      @pending_loop = nil
+      if intro
+        # The intro plays once on the music channel; update swaps in the
+        # looping body when the clock reaches the end of it.
+        @pending_loop = { input: input, at: @clock + (intro[:seconds] / pitch),
+                          pitch: pitch }
+        entry = { input: intro[:input], looping: false, gain: 0.0, pitch: pitch }
+      else
+        entry = { input: input, looping: true, gain: 0.0, pitch: pitch }
+      end
       @current_music = entry
       @current_music_name = name
       @args.audio[MUSIC_KEY] = entry
@@ -196,9 +256,15 @@ module Console
       entry
     end
 
+    # True while a tune's intro is playing and its loop has not started yet.
+    def pending_loop?
+      !@pending_loop.nil?
+    end
+
     def stop_music
       @args.audio.delete MUSIC_KEY
       @args.audio.delete MUSIC_FADE_KEY
+      @pending_loop = nil
       @current_music = nil
       @current_music_name = nil
       @fade_in = nil
@@ -249,6 +315,8 @@ module Console
     def update(dt = FRAME_DT)
       dt = dt.to_f
       return nil if dt <= 0.0
+      @clock += dt
+      install_pending_loop if @pending_loop && @clock >= @pending_loop[:at]
       if @fade_out
         f = @fade_out
         f[:t] = f[:t] + dt
@@ -345,12 +413,27 @@ module Console
     # Stop everything this console owns, leaving other audio alone.
     def stop_all
       stop_music
+      @pending_loop = nil
       @sfx_channels.each { |channel, _| @args.audio.delete channel }
       @sfx_channels = {}
       nil
     end
 
     private
+
+    # Swap the tune's intro for its looping body. A fresh Hash is required:
+    # the engine ignores a later assignment of the same one.
+    def install_pending_loop
+      pending = @pending_loop
+      @pending_loop = nil
+      return nil if pending.nil?
+      entry = { input: pending[:input], looping: true, gain: 0.0,
+                pitch: pending[:pitch] }
+      @current_music = entry
+      @args.audio[MUSIC_KEY] = entry
+      apply_track_gain
+      entry
+    end
 
     # Remove the outgoing crossfade track and forget the transition.
     def finish_fade_out

@@ -76,9 +76,21 @@ module Console
     def blend(a, b, t)
       ca = Palette.to_hash a
       cb = Palette.to_hash b
-      { r: ((ca[:r] * (1 - t)) + (cb[:r] * t)).to_i,
-        g: ((ca[:g] * (1 - t)) + (cb[:g] * t)).to_i,
-        b: ((ca[:b] * (1 - t)) + (cb[:b] * t)).to_i }
+      rgb = [((ca[:r] * (1 - t)) + (cb[:r] * t)).to_i,
+             ((ca[:g] * (1 - t)) + (cb[:g] * t)).to_i,
+             ((ca[:b] * (1 - t)) + (cb[:b] * t)).to_i]
+      # Pixel mode: a blended tint snaps to the nearest palette colour, so a
+      # hover or pressed state is still one of the sixteen.
+      return Console::Pixel.nearest(rgb) if Console::Pixel.on?
+      { r: rgb[0], g: rgb[1], b: rgb[2] }
+    end
+
+    # A tint for a control state. Outside pixel mode it is blend; in pixel
+    # mode it never snaps back to the colour it tints, so a hover or a press
+    # is always a different swatch from the resting state.
+    def state_tint(base, toward, t)
+      return blend(base, toward, t) unless Console::Pixel.on?
+      Console::Pixel.tint base, toward, t
     end
 
     # The console's built-in interface sounds, played on state EDGES only: a
@@ -126,7 +138,7 @@ module Console
     def box(opts, w, h)
       x = opts[:x] || 0
       if opts[:top]
-        Geom.anchored_top x, opts[:top], w, h, @console.args.grid
+        Geom.anchored_top x, opts[:top], w, h, @console.logical_grid
       else
         { x: x, y: opts[:y] || 0, w: w, h: h }
       end
@@ -453,8 +465,8 @@ module Console
       hover_color = opts.delete(:hover_color) || Style.get(:panel_hi)
       if primary
         color = primary_color
-        hover_color = blend primary_color, :white, 0.22
-        active_color = blend primary_color, :dark, 0.2
+        hover_color = state_tint primary_color, :white, 0.22
+        active_color = state_tint primary_color, :dark, 0.2
       end
       shadow = opts.key?(:shadow) ? opts.delete(:shadow) : Style.get(:shadow)
       accent = opts.delete(:accent)
@@ -562,7 +574,13 @@ module Console
 
       sub_c = :dark if primary && !disabled && !sub_color
       border_c = if disabled
-                   Palette.to_hash(Style.get(:border), 130)
+                   # Pixel mode has no translucent border: a disabled control
+                   # keeps the palette border colour, just unlit.
+                   if Console::Pixel.on?
+                     Style.get(:border)
+                   else
+                     Palette.to_hash(Style.get(:border), 130)
+                   end
                  elsif lit && accent
                    accent
                  else
@@ -576,7 +594,9 @@ module Console
       plate = { x: r[:x], y: r[:y] + lift, w: r[:w], h: r[:h] }
       # The main action glows. The glow breathes, which costs nothing: the
       # radial texture is cached by shape and the alpha is a sprite tint.
-      if primary && !disabled
+      # The primary button's breathing glow is a soft radial sprite; pixel
+      # mode has no falloff, so it is left out rather than drawn as a block.
+      if primary && !disabled && !Console::Pixel.on?
         glow_a = (44 + (28 * Math.sin(Kernel.tick_count * 0.095))).to_i
         draw.radial_gradient({ x: plate[:x] - 18, y: plate[:y] - 18,
                                w: plate[:w] + 36, h: plate[:h] + 36,
@@ -588,12 +608,23 @@ module Console
       # Keyboard focus shows a ring that breathes in with the motion value,
       # a second signal alongside the colour change.
       if !disabled && focused && motion[:f] > 0.02
-        pad = 2
-        ring = { x: plate[:x] - pad, y: plate[:y] - pad,
-                 w: plate[:w] + (pad * 2), h: plate[:h] + (pad * 2) }
         ring_c = primary ? :white : (accent || Style.get(:accent))
-        draw.border ring.merge(color: ring_c,
-                               alpha: (60 + (195 * motion[:f])).to_i), 2
+        if Console::Pixel.on?
+          # Pixel mode takes no alpha, so the ring is an opaque palette
+          # colour and closes in on the plate as focus eases in. The state
+          # change still has motion; it just never blends off the palette.
+          pad = (4 - (2 * motion[:f])).round
+          pad = 2 if pad < 2
+          ring = { x: plate[:x] - pad, y: plate[:y] - pad,
+                   w: plate[:w] + (pad * 2), h: plate[:h] + (pad * 2) }
+          draw.border ring.merge(color: ring_c), 2
+        else
+          pad = 2
+          ring = { x: plate[:x] - pad, y: plate[:y] - pad,
+                   w: plate[:w] + (pad * 2), h: plate[:h] + (pad * 2) }
+          draw.border ring.merge(color: ring_c,
+                                 alpha: (60 + (195 * motion[:f])).to_i), 2
+        end
       end
       # An accent bar on the left. It grows in with the hover/focus motion
       # and thickens on press, so a state change is never colour-only.
@@ -900,7 +931,7 @@ module Console
         @direction = (opts[:direction] || :vertical).to_sym
         @gap = (opts[:gap] || 0).to_f
         @padding = (opts[:padding] || opts[:pad] || 0).to_f
-        grid = ui.console.args.grid
+        grid = ui.console.logical_grid
         @x = (opts[:x] || 0).to_f
         @w = (opts[:w] || grid.w).to_f
         @given_h = opts[:h]
@@ -1097,7 +1128,7 @@ module Console
       caption_role = opts.delete(:caption_role) || :caption
       role = opts.delete(:role)
       x = opts[:x] || 0
-      w = opts.delete(:w) || @console.args.grid.w
+      w = opts.delete(:w) || @console.logical_grid.w
       h = opts.delete(:h) || 44
       r = box(opts, w, h)
       x = r[:x]
@@ -1152,7 +1183,7 @@ module Console
       strength = opts.delete(:strength) || 110
       band = opts.delete(:band) || 60
       steps = opts.delete(:steps) || 6
-      grid = @console.args.grid
+      grid = @console.logical_grid
       steps.times do |i|
         a = ((strength * (i + 1)) / steps).to_i
         inset = band - ((i * band) / steps)
@@ -1189,7 +1220,7 @@ module Console
     # The debug/status overlay. Toggle with :debug_toggle (F1).
     def hud(_options = {})
       return nil unless @console.show_hud
-      grid = @console.args.grid
+      grid = @console.logical_grid
       lines = []
       lines << "fps #{DR.current_framerate.round}"
       lines << "scene #{@console.scenes.current_name} depth #{@console.scenes.depth}"
@@ -1241,7 +1272,7 @@ module Console
     # A centred modal card for title / pause / game-over screens.
     def card(options = {})
       opts = options.dup
-      grid = @console.args.grid
+      grid = @console.logical_grid
       w = opts.delete(:w) || 420
       h = opts.delete(:h) || 300
       dim = opts.key?(:dim) ? opts.delete(:dim) : true

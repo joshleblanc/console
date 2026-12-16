@@ -232,6 +232,21 @@ scaling) on `draw.sprite` / `draw.raw`; never revert the shared metadata. Use
 anti-aliased like `draw.circle` and `draw.ring`, rather than a fan of
 hard-edged `draw.triangle` calls.
 
+## Pixel-mode carts
+
+A cart that calls `pixel_mode` is deliberately low-resolution, so the desktop
+rules above are measured against the wrong screen: type is 8 logical pixels,
+surfaces are flat, pointer targets are 12-14 logical pixels and the palette is
+fixed. `bin/look` still prints the desktop checklist; score a pixel cart on
+these instead (see [Pixel mode](README.md#pixel-mode-art-and-music-from-code)):
+
+- the art-direction sentence at the top of the cart file, as rule 1;
+- text in the pixel face at whole font scales, at most three sizes on a screen;
+- every colour from the sixteen-colour palette (alpha only for scrims and fades);
+- sprites from grids, drawn at whole multiples, never rotated;
+- whole-pixel positions everywhere: nothing drawn between two pixels;
+- the four control states, each with a different swatch or a motion step.
+
 ---
 
 ## 7. Banned

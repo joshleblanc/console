@@ -59,8 +59,14 @@ module Console
     end
 
     def default_bounds
-      grid = @args.grid
+      grid = logical_grid
       { x: 0, y: 0, w: grid.w, h: grid.h }
+    end
+
+    # The grid a cart's coordinates are measured against: the logical pixel
+    # screen in pixel mode, the device grid otherwise.
+    def logical_grid
+      Pixel.on? ? Pixel.grid : @args.grid
     end
 
     # Evaluate the block with `r` as the current bounds. Restores the previous
@@ -131,7 +137,7 @@ module Console
         # specified; `y:` stays bottom-left, which is how worlds are.
         if spec[:top]
           Geom.anchored_top spec[:x] || 0.0, spec[:top],
-                            spec[:w] || 0, spec[:h] || 0, @args.grid
+                            spec[:w] || 0, spec[:h] || 0, logical_grid
         else
           { x: spec[:x] || 0.0,
             y: spec[:y] || 0.0,
@@ -148,12 +154,30 @@ module Console
     # NOTE: camera zoom scales rect geometry but not font size. Labels keep
     # their pixel size so HUD text stays legible at any zoom.
     def transform(r)
+      # Pixel mode: the camera works in logical pixels and everything stays
+      # in them. emit is the one place a logical rect becomes device pixels.
+      return logical_transform(r) if Pixel.on?
       return r unless @camera && @camera.active?
       off = @camera.current_offset
       zoom = @camera.zoom
       return r if zoom == 1.0 && off[:x] == 0 && off[:y] == 0
       cx = @args.grid.w / 2.0
       cy = @args.grid.h / 2.0
+      { x: ((r[:x] - off[:x]) * zoom) + (cx * (1.0 - zoom)),
+        y: ((r[:y] - off[:y]) * zoom) + (cy * (1.0 - zoom)),
+        w: r[:w] * zoom,
+        h: r[:h] * zoom }
+    end
+
+    # The camera in logical pixel space. Outside pixel mode the camera works
+    # in device pixels, exactly as it always has.
+    def logical_transform(r)
+      return r unless @camera && @camera.active?
+      off = @camera.current_offset
+      zoom = @camera.zoom
+      return r if zoom == 1.0 && off[:x] == 0 && off[:y] == 0
+      cx = Pixel.width / 2.0
+      cy = Pixel.height / 2.0
       { x: ((r[:x] - off[:x]) * zoom) + (cx * (1.0 - zoom)),
         y: ((r[:y] - off[:y]) * zoom) + (cy * (1.0 - zoom)),
         w: r[:w] * zoom,
@@ -210,6 +234,22 @@ module Console
       r = resolve spec
       return r if alpha == 0
 
+      if Pixel.on?
+        # A pixel panel is a flat fill and a whole-pixel border: no rounded
+        # 9-slice, no soft shadow, no translucent top edge. All three would
+        # put colours on screen that are not in the palette.
+        thickness = (spec[:thickness] || spec[:border_thickness] || 1).to_i
+        thickness = 1 if thickness < 1
+        if outline
+          emit_border r, (spec[:border_color] || spec[:color] || Style.get(:border)),
+                      alpha, thickness
+        else
+          emit_rect r, color, alpha
+          emit_border r, border_color, alpha, thickness
+        end
+        return r
+      end
+
       if outline
         thickness = (spec[:thickness] || spec[:border_thickness] || 1).to_i
         thickness = 1 if thickness < 1
@@ -257,6 +297,11 @@ module Console
     def sprite(spec = {})
       path = spec[:path]
       crop = nil
+      # A pixel-grid sprite's frame is resolved before anything else, so the
+      # frame texture is what the rest of the call measures and draws.
+      if spec.key?(:frame) && PixelSprite.defined?(path)
+        path = PixelSprite.texture(path, spec[:frame])
+      end
       # A Symbol that is not a generated texture is a sprite *name*; resolve it
       # so carts can write draw.sprite path: :hero without ceremony.
       if path.is_a?(Symbol)
@@ -271,14 +316,37 @@ module Console
         # else in the API.
         path = Assets.resolve path
       end
+      if PixelSprite.pixel?(path)
+        # A rotated pixel grid resamples into mush, so a pixel sprite ignores
+        # angle: and is always drawn upright. Flips are exact and stay.
+        spec = spec.dup
+        spec.delete :angle
+        spec.delete :angle_anchor_x
+        spec.delete :angle_anchor_y
+      end
       spec = apply_crop spec, crop
       return emit_triangle_sprite(spec, path) if triangle_spec?(spec)
 
       color = spec[:color]
       alpha = spec[:alpha]
       natural = natural_size(path, spec[:w], spec[:h])
-      r = resolve strip_color(spec.merge(w: natural[0], h: natural[1]))
+      w = natural[0]
+      h = natural[1]
+      # scale: is a WHOLE multiple of the texture, which is what keeps a pixel
+      # grid square and crisp; a fractional scale: is rounded to the nearest
+      # whole multiple (1.6 is 2, 1.4 is 1). In pixel mode it multiplies
+      # logical pixels.
+      if spec[:scale]
+        s = spec[:scale].to_f.round
+        s = 1 if s < 1
+        w = w * s
+        h = h * s
+      end
+      r = resolve strip_color(spec.merge(w: w, h: h))
       prim = r.merge(path: path)
+      # Nearest-neighbour: a pixel sprite, or anything at all in pixel mode,
+      # must not be filtered on its way to the screen.
+      prim[:scale_quality_enum] = 0 if Pixel.on? || PixelSprite.pixel?(path)
       if color
         prim = prim.merge(Palette.to_hash(color, alpha))
       elsif alpha
@@ -370,6 +438,17 @@ module Console
         return nil if resolved.nil?
         p[:path] = resolved
       end
+      if Pixel.on?
+        marker = (p[:primitive_marker] || infer_marker(p)).to_sym
+        if marker == :border
+          return pixel_border({ x: p[:x], y: p[:y], w: p[:w], h: p[:h] },
+                              { r: p[:r], g: p[:g], b: p[:b] }, 1)
+        elsif marker == :line
+          return pixel_line(p[:x], p[:y], p[:x2], p[:y2],
+                            { r: p[:r], g: p[:g], b: p[:b] }, 1)
+        end
+      end
+      p = to_device(p) if Pixel.on?
       p[:primitive_marker] = infer_marker(p) unless p[:primitive_marker]
       outputs.primitives << p
       p
@@ -398,6 +477,7 @@ module Console
     # or track: still wins over it. The face comes from Style.get(:font) -- the
     # bundled proportional font.ttf -- unless the caller passes font:.
     def text(str, spec = {})
+      return pixel_text(str, spec) if pixel_text?(spec)
       color = spec[:color] || Style.get(:text)
       alpha = spec[:alpha]
       m = text_metrics(str, spec)
@@ -449,6 +529,10 @@ module Console
     #   draw.measure_text 'hull', role: :caption
     def measure_text(str, spec = {})
       str = str.to_s
+      if pixel_text?(spec)
+        pm = pixel_metrics(spec)
+        return PixelFont.measure(str, pm[:scale], pm[:track], pm[:bold])
+      end
       m = text_metrics(str, spec)
       tw, th = measure_raw(str, m[:size_enum], m[:size_px], m[:font])
       spacing = if spec.key?(:spacing)
@@ -470,6 +554,7 @@ module Console
     # A line of arbitrary thickness (offset copies along the normal).
     # `alpha` is optional; it is what glow_line builds a halo out of.
     def line(x1, y1, x2, y2, color = :white, thickness = 1, alpha = nil)
+      return pixel_line(x1, y1, x2, y2, color, thickness) if Pixel.on?
       c = Palette.to_hash color, alpha
       thickness = 1 if thickness < 1
       # A line carries its coordinates directly instead of going through
@@ -505,6 +590,12 @@ module Console
     # thickness of the bright centre line (0 for none) and core_color: what
     # that centre line is drawn in.
     def glow_line(x1, y1, x2, y2, color = :accent, options = {})
+      # Pixel mode has no soft halo: a glow line is a hard line in its own
+      # colour, one logical pixel thick per unit of core.
+      if Pixel.on?
+        return line(x1, y1, x2, y2, options[:core_color] || color,
+                    [(options[:core] || 2).round, 1].max, 255)
+      end
       width = (options[:width] || 14).to_f
       width = 1.0 if width < 1.0
       peak = (options[:alpha] || 120).to_i
@@ -551,6 +642,12 @@ module Console
     def glow_circle(spec = {})
       radius = (spec[:r] || spec[:radius] || 0).to_f
       return { x: 0, y: 0, w: 0, h: 0 } if radius <= 0
+      # Pixel mode has no falloff: a glow circle is a hard disc in its colour.
+      if Pixel.on?
+        return circle(spec.merge(r: radius,
+                                 color: (spec[:color] || :accent),
+                                 alpha: nil))
+      end
       cx = spec[:cx] || spec[:x] || 0.0
       cy = spec[:cy] || spec[:y] || 0.0
       box = transform({ x: cx - radius, y: cy - radius,
@@ -567,6 +664,9 @@ module Console
     # sprite mapped across source coordinates, so this cuts the triangle out of
     # a runtime-generated flat white texture (no asset file) and tints it.
     def triangle(a, b, c, color = :white, alpha = nil)
+      # Pixel mode rasterises the triangle on the logical grid rather than
+      # letting the engine anti-alias its edges.
+      return polygon([a, b, c], color, alpha) if Pixel.on?
       pa = transform_point(a[0], a[1])
       pb = transform_point(b[0], b[1])
       pc = transform_point(c[0], c[1])
@@ -602,6 +702,7 @@ module Console
     # returns nil.
     def polygon(points, color = :white, alpha = nil)
       return nil if points.nil? || points.size < 3
+      return pixel_polygon(points, color, alpha) if Pixel.on?
       pts = []
       min_x = nil
       max_x = nil
@@ -656,6 +757,7 @@ module Console
     # The disc is a cached runtime-generated anti-aliased white texture, tinted
     # through the sprite, so it needs no asset file.
     def circle(spec = {})
+      return pixel_circle(spec) if Pixel.on?
       color = spec[:color] || :white
       alpha = spec[:alpha]
       radius = spec[:r] || spec[:radius]
@@ -731,6 +833,7 @@ module Console
     # Rings are what shockwaves, selection pulses and focus halos are made
     # of, so they are a first-class primitive rather than a stack of circles.
     def ring(spec = {})
+      return pixel_ring(spec) if Pixel.on?
       color = spec[:color] || :white
       alpha = spec[:alpha]
       radius = (spec[:r] || spec[:radius] || 0).to_f
@@ -775,6 +878,12 @@ module Console
         from = spec[:color]
       end
       from = :white if from.nil?
+      if Pixel.on?
+        # No falloff in pixel mode: a radial gradient is a flat fill.
+        r = resolve(spec)
+        emit_rect r, from, nil if r[:w] > 0 && r[:h] > 0
+        return r
+      end
       r = resolve(spec)
       return r if r[:w] <= 0 || r[:h] <= 0
       emit_radial r, from, to, spec[:alpha]
@@ -836,6 +945,7 @@ module Console
     # Honours align:, anchor_x/anchor_y, role:, scale: and font: the same way
     # draw.text does. Returns the rect the text occupies.
     def tracked(str, spec = {})
+      return pixel_text(str, spec) if pixel_text?(spec)
       opts = spec.dup
       str = str.to_s
       m = text_metrics(str, opts)
@@ -894,6 +1004,15 @@ module Console
     # The glows breathe slowly. That is free: the radial texture is cached by
     # its shape, so a changing alpha allocates nothing.
     def backdrop(spec = {})
+      if Pixel.on?
+        # The console backdrop is a gradient and soft glows, neither of which
+        # belongs in a pixel cart: in pixel mode it is a flat palette fill of
+        # the logical screen.
+        g = Pixel.grid
+        flat = { x: 0, y: 0, w: g.w, h: g.h }
+        emit_rect flat, (spec[:from] || :dark), nil
+        return flat
+      end
       grid = @args.grid
       w = grid.w
       h = grid.h
@@ -925,10 +1044,14 @@ module Console
       fill_w = r[:w] * perc
       if fill_w > 0
         emit_rect({ x: r[:x], y: r[:y], w: fill_w, h: r[:h] }, fg, nil)
-        hi_h = r[:h] < 1 ? r[:h] : 1
-        emit_rect({ x: r[:x], y: r[:y] + r[:h] - hi_h,
-                    w: fill_w, h: hi_h },
-                  Style.get(:edge), 100)
+        # The top highlight is translucent, which would put a colour on
+        # screen that is not in the palette; pixel mode leaves it out.
+        unless Pixel.on?
+          hi_h = r[:h] < 1 ? r[:h] : 1
+          emit_rect({ x: r[:x], y: r[:y] + r[:h] - hi_h,
+                      w: fill_w, h: hi_h },
+                    Style.get(:edge), 100)
+        end
       end
       emit_border r, Style.get(:border), nil if spec[:border]
       fill_w
@@ -965,6 +1088,10 @@ module Console
 
     def measure(str, size_enum = nil, size_px = nil, font = nil)
       return measure_text(str, size_enum) if size_enum.is_a?(Hash)
+      if Pixel.on?
+        pm = pixel_metrics({})
+        return PixelFont.measure(str.to_s, pm[:scale], pm[:track], pm[:bold])
+      end
       # No size and no face named: measure what draw.text would draw for the
       # same string, which is body text in the regular face. A plate measured
       # at the engine default size would not contain the label it is for.
@@ -987,10 +1114,332 @@ module Console
     private
 
     # Emit a primitive with its marker into the ordered list.
+    #
+    # Pixel mode converts here and only here: a cart's coordinates are logical
+    # pixels, and every edge is snapped to a whole logical pixel before it is
+    # multiplied by the integer scale.
     def emit(prim, marker)
+      prim = to_device(prim) if Pixel.on?
       prim[:primitive_marker] = marker
       outputs.primitives << prim
       prim
+    end
+
+    # Logical pixels -> device pixels. Texture-space keys (source_*, tile_*)
+    # are left alone: they address the texture, not the screen.
+    def to_device(prim)
+      return prim unless prim.is_a?(Hash)
+      s = Pixel.scale
+      out = prim.dup
+      out[:x] = Pixel.sx(out[:x]) if out.key?(:x)
+      out[:y] = Pixel.sy(out[:y]) if out.key?(:y)
+      out[:w] = out[:w].round * s if out.key?(:w)
+      out[:h] = out[:h].round * s if out.key?(:h)
+      out[:x2] = Pixel.sx(out[:x2]) if out.key?(:x2)
+      out[:y2] = Pixel.sy(out[:y2]) if out.key?(:y2)
+      out[:x3] = Pixel.sx(out[:x3]) if out.key?(:x3)
+      out[:y3] = Pixel.sy(out[:y3]) if out.key?(:y3)
+      out
+    end
+
+    # --- pixel mode ------------------------------------------------------
+
+    # Is this text drawn from the pixel face? Always in pixel mode; outside
+    # it, a call can ask for it with pixel: true.
+    def pixel_text?(spec)
+      return true if Pixel.on?
+      spec[:pixel] ? true : false
+    end
+
+    # The pixel face's own metrics: a whole number of font scales, whole
+    # pixels of tracking, and whether the weight asks for the doubled glyph.
+    def pixel_metrics(spec)
+      role = spec[:role]
+      ramp = if Pixel.on?
+               role ? Style.type(role) : Style.type(:body)
+             else
+               # A call that asks for pixel: true outside pixel mode gets the
+               # pixel ramp, so the face is drawn at its own sizes rather
+               # than at the desktop type scale.
+               table = Console::Pixel::TYPE
+               table[role.nil? ? :body : role.to_sym] || table[:body]
+             end
+      px = spec[:size_px]
+      px = ramp[:px] if px.nil? && spec[:size_enum].nil?
+      px = PixelFont::LINE_H if px.nil?
+      scale = PixelFont.scale_for px
+      if spec[:scale]
+        scale = (scale * spec[:scale].to_f).round
+        scale = 1 if scale < 1
+      end
+      track = if spec.key?(:track)
+                spec[:track].to_i
+              elsif ramp
+                ramp[:track].to_i
+              else
+                0
+              end
+      weight = spec[:weight] || (ramp && ramp[:weight])
+      { scale: scale, track: track, bold: weight.to_s == 'bold' }
+    end
+
+    # Text drawn from the pixel face, one glyph sprite per character, every
+    # glyph on a whole pixel. Returns the rect the text occupies in the
+    # cart's own coordinate space (logical pixels in pixel mode).
+    def pixel_text(str, spec = {})
+      str = str.to_s
+      color = spec[:color] || Style.get(:text)
+      alpha = spec[:alpha]
+      m = pixel_metrics spec
+      tw, th = PixelFont.measure(str, m[:scale], m[:track], m[:bold])
+      ax, ay = resolve_anchor(spec)
+
+      box = strip_color(spec).merge(w: tw, h: th)
+      box.delete :anchor_x
+      box.delete :anchor_y
+      pt = Pixel.on? ? logical_transform(resolve_raw(box)) : resolve(box)
+      start_x = (pt[:x] - (tw * ax)).round
+      base_y = (pt[:y] - (th * ay)).round
+
+      # The atlas is white; the colour is applied once, as the tint below.
+      tex = PixelFont.atlas(@args)
+      unit = m[:scale]
+      step = (PixelFont::CELL_W + PixelFont::GAP + m[:track] + (m[:bold] ? 1 : 0)) * m[:scale]
+      tint = Palette.to_hash(color, alpha)
+      y = base_y
+      str.split("\n").each do |line|
+        x = start_x
+        line.each_char do |ch|
+          cell = PixelFont.cell ch
+          if cell.nil?
+            PixelFont.note_missing ch unless ch == ' '
+          else
+            prim = { x: x, y: y,
+                     w: PixelFont::CELL_W * unit,
+                     h: PixelFont::CELL_H * unit,
+                     path: tex,
+                     tile_x: cell[0] * PixelFont::PITCH_W,
+                     tile_y: cell[1] * PixelFont::PITCH_H,
+                     tile_w: PixelFont::CELL_W,
+                     tile_h: PixelFont::CELL_H,
+                     scale_quality_enum: 0 }
+            prim.merge!(tint)
+            emit(prim, :sprite)
+            if m[:bold]
+              # Pixel-bold: the same glyph again, one pixel to the right.
+              bold_prim = prim.dup
+              bold_prim[:x] = x + unit
+              emit(bold_prim, :sprite)
+            end
+          end
+          x += step
+        end
+        y -= PixelFont::LINE_H * m[:scale]
+      end
+
+      { x: start_x, y: base_y, w: tw, h: th }
+    end
+
+    # A hard-edged disc rasterised on the logical pixel grid.
+    def pixel_circle(spec = {})
+      color = spec[:color] || :white
+      alpha = spec[:alpha]
+      radius = spec[:r] || spec[:radius]
+      rx = spec[:rx] || radius
+      ry = spec[:ry] || radius
+      rx = (spec[:w] / 2.0) if rx.nil? && spec[:w]
+      ry = (spec[:h] / 2.0) if ry.nil? && spec[:h]
+      rx = ry if rx.nil?
+      ry = rx if ry.nil?
+      rx = rx.to_f
+      ry = ry.to_f
+      cx = spec[:cx] || spec[:x] || 0.0
+      cy = spec[:cy] || spec[:y] || 0.0
+      raw = if spec[:top]
+              resolve_raw({ x: cx - rx, top: spec[:top], w: rx * 2, h: ry * 2 })
+            elsif spec[:place]
+              resolve_raw(spec.merge(w: spec[:w] || (rx * 2.0),
+                                     h: spec[:h] || (ry * 2.0)))
+            else
+              { x: cx - rx, y: cy - ry, w: rx * 2, h: ry * 2 }
+            end
+      lbox = logical_transform(raw)
+      wi = lbox[:w].round
+      hi = lbox[:h].round
+      wi = 512 if wi > 512
+      hi = 512 if hi > 512
+      box = { x: lbox[:x].round, y: lbox[:y].round, w: wi, h: hi }
+      return box if wi < 1 || hi < 1
+      name = pixel_shape_texture(:disc, wi, hi, 0)
+      prim = { x: box[:x], y: box[:y], w: wi, h: hi,
+               path: name, scale_quality_enum: 0 }
+      prim.merge!(Palette.to_hash(color, alpha))
+      emit(prim, :sprite)
+      box
+    end
+
+    # A hard-edged ring rasterised on the logical pixel grid.
+    def pixel_ring(spec = {})
+      color = spec[:color] || :white
+      alpha = spec[:alpha]
+      radius = (spec[:r] || spec[:radius] || 0).to_f
+      return { x: 0, y: 0, w: 0, h: 0 } if radius <= 0
+      thickness = spec.key?(:thickness) ? spec[:thickness] : spec[:t]
+      thickness = 2.0 if thickness.nil?
+      thickness = thickness.to_f
+      thickness = radius if thickness > radius
+      cx = spec[:cx] || spec[:x] || 0.0
+      cy = spec[:cy] || spec[:y] || 0.0
+      lbox = logical_transform({ x: cx - radius, y: cy - radius,
+                                  w: radius * 2.0, h: radius * 2.0 })
+      wi = lbox[:w].round
+      hi = lbox[:h].round
+      wi = 512 if wi > 512
+      hi = 512 if hi > 512
+      box = { x: lbox[:x].round, y: lbox[:y].round, w: wi, h: hi }
+      return box if wi < 1 || hi < 1
+      inner_r = radius - thickness
+      inner = inner_r > 0 ? (inner_r / radius) : 0.0
+      name = pixel_shape_texture(:ring, wi, hi, (inner * inner * 1000).to_i)
+      prim = { x: box[:x], y: box[:y], w: wi, h: hi,
+               path: name, scale_quality_enum: 0 }
+      prim.merge!(Palette.to_hash(color, alpha))
+      emit(prim, :sprite)
+      box
+    end
+
+    # A white, hard-edged disc or ring texture at LOGICAL resolution, tinted
+    # through the sprite. Keyed by its size and inner ratio, so a pulsing
+    # ring reuses one texture.
+    def pixel_shape_texture(kind, wi, hi, inner_key)
+      key = "pixel_#{kind}_#{wi}x#{hi}_#{inner_key}"
+      cached = @textures[key]
+      return cached if cached
+      name = self.class.next_texture_name("px#{kind}")
+      pa = @args.pixel_array(name)
+      pa.width = wi
+      pa.height = hi
+      pa.pixels.fill 0, 0, wi * hi
+      cx = (wi - 1) / 2.0
+      cy = (hi - 1) / 2.0
+      rx = wi / 2.0
+      ry = hi / 2.0
+      inner = inner_key / 1000.0
+      y = 0
+      while y < hi
+        x = 0
+        while x < wi
+          dx = (x - cx) / rx
+          dy = (y - cy) / ry
+          d = (dx * dx) + (dy * dy)
+          if d <= 1.0 && (inner <= 0.0 || d >= inner)
+            pa.pixels[(y * wi) + x] = 0xFFFFFFFF
+          end
+          x += 1
+        end
+        y += 1
+      end
+      @textures[key] = name
+      name
+    end
+
+    # A polygon rasterised on the logical pixel grid: hard edges, one texture
+    # pixel per logical pixel, nearest-neighbour on the way out. Returns the
+    # logical bounding rect.
+    def pixel_polygon(points, color, alpha)
+      pts = points.map do |pt|
+        t = logical_transform({ x: pt[0], y: pt[1], w: 0, h: 0 })
+        [t[:x], t[:y]]
+      end
+      min_x = pts[0][0]
+      max_x = pts[0][0]
+      min_y = pts[0][1]
+      max_y = pts[0][1]
+      pts.each do |pt|
+        min_x = pt[0] if pt[0] < min_x
+        max_x = pt[0] if pt[0] > max_x
+        min_y = pt[1] if pt[1] < min_y
+        max_y = pt[1] if pt[1] > max_y
+      end
+      x0 = min_x.floor
+      y0 = min_y.floor
+      w = max_x.ceil - x0
+      h = max_y.ceil - y0
+      box = { x: x0, y: y0, w: w, h: h }
+      return box if w <= 0 || h <= 0 || w > 2048 || h > 2048
+      # Texture space is top-down: row 0 is the TOP row of the box.
+      local = pts.map { |pt| [pt[0] - x0, (y0 + h) - pt[1]] }
+      name = pixel_polygon_texture(local, w, h)
+      prim = { x: x0, y: y0, w: w, h: h, path: name, scale_quality_enum: 0 }
+      col = Palette.to_hash(color, alpha)
+      col[:a] = 255 if col[:a].nil?
+      prim.merge!(col)
+      emit(prim, :sprite)
+      box
+    end
+
+    # A white, hard-edged polygon texture: a pixel is ink when its CENTRE is
+    # inside the shape (even-odd), so an edge is a whole pixel or nothing.
+    def pixel_polygon_texture(pts, w, h)
+      key = "pxpoly_#{w}x#{h}_" +
+            pts.map { |p| "#{p[0].round},#{p[1].round}" }.join(';')
+      cached = @textures[key]
+      return cached if cached
+      name = self.class.next_texture_name('pxpoly')
+      pa = @args.pixel_array(name)
+      pa.width = w
+      pa.height = h
+      pixels = Array.new(w * h, 0)
+      n = pts.size
+      row = 0
+      while row < h
+        sy = row + 0.5
+        xs = []
+        i = 0
+        while i < n
+          a = pts[i]
+          b = pts[(i + 1) % n]
+          ay = a[1]
+          by = b[1]
+          if (ay > sy) != (by > sy)
+            xs << (a[0] + ((sy - ay) * (b[0] - a[0]) / (by - ay)))
+          end
+          i += 1
+        end
+        # Insertion sort, as polygon_texture does: n is tiny and this needs
+        # no method this mruby might not have.
+        j = 1
+        while j < xs.size
+          v = xs[j]
+          k = j - 1
+          while k >= 0 && xs[k] > v
+            xs[k + 1] = xs[k]
+            k -= 1
+          end
+          xs[k + 1] = v
+          j += 1
+        end
+        j = 0
+        base = row * w
+        while j + 1 < xs.size
+          xa = xs[j]
+          xb = xs[j + 1]
+          j += 2
+          from = (xa - 0.5).ceil
+          to = (xb - 0.5).ceil - 1
+          from = 0 if from < 0
+          to = w - 1 if to > w - 1
+          x = from
+          while x <= to
+            pixels[base + x] = 0xFFFFFFFF
+            x += 1
+          end
+        end
+        row += 1
+      end
+      pa.pixels = pixels
+      @textures[key] = name
+      name
     end
 
     # Emit a rect that has ALREADY been resolved (and therefore already has the
@@ -1007,6 +1456,7 @@ module Console
     def emit_border(r, color, alpha = nil, thickness = 1)
       thickness = thickness.to_i
       thickness = 1 if thickness < 1
+      return pixel_border(r, color, thickness) if Pixel.on?
       col = Palette.to_hash(color, alpha)
       thickness.times do |i|
         w = r[:w] - (i * 2)
@@ -1015,6 +1465,90 @@ module Console
         emit({ x: r[:x] + i, y: r[:y] + i, w: w, h: h }.merge(col), :border)
       end
       r
+    end
+
+    # The colour for a pixel-mode border, ring or line: the palette colour,
+    # fully opaque. An alpha blend is what puts a colour on screen that is not
+    # in the palette, so these three never take one.
+    def pixel_opaque(color)
+      col = Palette.to_hash color
+      col[:a] = 255
+      col
+    end
+
+    # A pixel-mode border: one whole LOGICAL pixel per ring, drawn as four
+    # opaque rects. The engine's :border primitive is a hairline one DEVICE
+    # pixel wide whatever the scale, so at 4x it would be a quarter of a
+    # logical pixel and would not line up with the grid.
+    def pixel_border(r, color, thickness)
+      col = pixel_opaque(color)
+      x0 = r[:x].round
+      y0 = r[:y].round
+      w0 = r[:w].round
+      h0 = r[:h].round
+      thickness.times do |i|
+        w = w0 - (i * 2)
+        h = h0 - (i * 2)
+        next if w < 1 || h < 1
+        emit({ x: x0 + i, y: y0 + i, w: w, h: 1 }.merge(col), :solid)
+        emit({ x: x0 + i, y: y0 + h0 - 1 - i, w: w, h: 1 }.merge(col), :solid)
+        emit({ x: x0 + i, y: y0 + i, w: 1, h: h }.merge(col), :solid)
+        emit({ x: x0 + w0 - 1 - i, y: y0 + i, w: 1, h: h }.merge(col), :solid)
+      end
+      r
+    end
+
+    # A pixel-mode line: whole logical pixels in an opaque palette colour. An
+    # axis-aligned line is one rect; any other is walked pixel by pixel, so a
+    # diagonal is the staircase a pixel artist would draw and never an engine
+    # hairline one device pixel wide.
+    def pixel_line(x1, y1, x2, y2, color, thickness)
+      col = pixel_opaque(color)
+      a = logical_transform({ x: x1, y: y1, w: 0, h: 0 })
+      b = logical_transform({ x: x2, y: y2, w: 0, h: 0 })
+      ax = a[:x].round
+      ay = a[:y].round
+      bx = b[:x].round
+      by = b[:y].round
+      t = thickness.to_i
+      t = 1 if t < 1
+      # A thicker line grows downwards and to the right of its endpoints, so
+      # a 1px line sits exactly on them.
+      off = -(((t - 1) / 2.0).floor).to_i
+      if ay == by
+        x = ax < bx ? ax : bx
+        emit({ x: x, y: ay + off, w: ((bx - ax).abs + 1), h: t }.merge(col), :solid)
+        return nil
+      end
+      if ax == bx
+        y = ay < by ? ay : by
+        emit({ x: ax + off, y: y, w: t, h: ((by - ay).abs + 1) }.merge(col), :solid)
+        return nil
+      end
+      dx = (bx - ax).abs
+      dy = -((by - ay).abs)
+      sx = ax < bx ? 1 : -1
+      sy = ay < by ? 1 : -1
+      err = dx + dy
+      x = ax
+      y = ay
+      steps = 0
+      while true
+        emit({ x: x + off, y: y + off, w: t, h: t }.merge(col), :solid)
+        break if x == bx && y == by
+        e2 = 2 * err
+        if e2 >= dy
+          err += dy
+          x += sx
+        end
+        if e2 <= dx
+          err += dx
+          y += sy
+        end
+        steps += 1
+        break if steps > 4096
+      end
+      nil
     end
 
     def emit_panel_highlight(r, radius, alpha)
@@ -1068,7 +1602,7 @@ module Console
     def emit_triangle_sprite(spec, path)
       x0 = spec[:x] || 0.0
       y0 = spec[:y] || 0.0
-      y0 = @args.grid.h - spec[:top] if spec[:y].nil? && spec[:top]
+      y0 = logical_grid.h - spec[:top] if spec[:y].nil? && spec[:top]
       pa = transform_point(x0, y0)
       pb = transform_point(spec[:x2], spec[:y2])
       pc = transform_point(spec[:x3], spec[:y3])
@@ -1433,9 +1967,14 @@ module Console
     def mix(a, b, t)
       ca = Palette.to_hash a
       cb = Palette.to_hash b
-      { r: ((ca[:r] * (1 - t)) + (cb[:r] * t)).to_i,
-        g: ((ca[:g] * (1 - t)) + (cb[:g] * t)).to_i,
-        b: ((ca[:b] * (1 - t)) + (cb[:b] * t)).to_i }
+      rgb = [((ca[:r] * (1 - t)) + (cb[:r] * t)).to_i,
+             ((ca[:g] * (1 - t)) + (cb[:g] * t)).to_i,
+             ((ca[:b] * (1 - t)) + (cb[:b] * t)).to_i]
+      # A blended colour is not a palette colour. In pixel mode it snaps to
+      # the nearest of the sixteen, so a gradient band or a hover tint stays
+      # on the palette.
+      return Pixel.nearest(rgb) if Pixel.on?
+      { r: rgb[0], g: rgb[1], b: rgb[2] }
     end
 
     def strip_color(spec)

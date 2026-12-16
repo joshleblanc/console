@@ -141,6 +141,10 @@ module Console
     # Read one token. Hashes come back as copies, so a caller that mutates
     # what it got cannot corrupt the table for the rest of the frame.
     def get(key)
+      if Console::Pixel.on? && Console::Pixel::TOKENS.key?(key)
+        value = Console::Pixel.style key
+        return value.is_a?(Hash) ? value.dup : value
+      end
       value = @values[key]
       value.is_a?(Hash) ? value.dup : value
     end
@@ -217,6 +221,12 @@ module Console
     # An unknown role falls back to :body instead of drawing at whatever
     # DragonRuby defaults to.
     def type(role = :body)
+      if Console::Pixel.on?
+        spec = Console::Pixel::TYPE[role.to_sym] || Console::Pixel::TYPE[:body]
+        weight = spec[:weight] || :regular
+        return { px: spec[:px], track: spec[:track], weight: weight,
+                 font: font_for(weight) }
+      end
       spec = @type[role.to_sym] || @type[:body]
       weight = spec[:weight] || :regular
       { px: spec[:px], track: spec[:track], weight: weight,

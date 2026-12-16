@@ -1,0 +1,24 @@
+# Capture sequence for the pixel-mode sample (logical pixels).
+wait 30
+capture 01-cave-resting
+
+# Hover the primary button, then hold it: the runtime's hover and pressed
+# states, drawn on the pixel grid.
+pointer 100 11
+wait 12
+capture 02-cave-hover
+down
+wait 4
+capture 03-cave-pressed
+up
+wait 24
+capture 04-cave-lantern-lit
+
+# Swap the tune: the crossfade runs on the console's music path.
+pointer 216 11
+wait 12
+down
+wait 2
+up
+wait 40
+capture 05-cave-tune-swapped

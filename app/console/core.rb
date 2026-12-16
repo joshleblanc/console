@@ -74,6 +74,16 @@ module Console
     # the reset: a test that inspects a theme calls Console.boot itself.
     Style.reset!
 
+    # Pixel mode is per-cart state. The palette swaps, the logical resolution
+    # and every generated pixel texture go back to the shipped defaults, so
+    # one cart cannot leave a low-resolution mode (or its sprites) behind for
+    # the next one -- and --selftest never runs inside a previous cart's
+    # pixel mode.
+    Pixel.reset!
+    Pixel.disable
+    PixelSprite.reset!
+    PixelFont.reset!
+
     @screen = { w: args.grid.w, h: args.grid.h }
     @ui_store = {}
     @warnings = []
@@ -155,7 +165,10 @@ module Console
   def self.tick(args)
     return unless @booted
     @args = args
-    @screen = { w: args.grid.w, h: args.grid.h }
+    # A window that changed size (or a phone that rotated) gets a fresh
+    # integer scale and letterbox before anything is drawn.
+    Pixel.refit
+    @screen = { w: logical_grid.w, h: logical_grid.h }
 
     tick_count = Kernel.tick_count
 
@@ -221,6 +234,10 @@ module Console
   def self.paint_backdrop
     args.outputs.background_color = Palette.to_a(:dark)
     return nil unless @backdrop
+    # The console backdrop is a gradient, soft glows and twinkling specks. In
+    # pixel mode the frame's base colour is the palette's ink and nothing
+    # else is painted: a pixel cart draws its own flat background.
+    return nil if Pixel.on?
     @draw.backdrop
     nil
   end
@@ -244,8 +261,14 @@ module Console
     Geom.top y
   end
 
+  # The screen a cart measures against: the logical pixel screen in pixel
+  # mode, the device grid otherwise.
+  def self.logical_grid
+    Pixel.on? ? Pixel.grid : args.grid
+  end
+
   def self.screen_rect
-    Geom.screen_rect args.grid
+    Geom.screen_rect logical_grid
   end
 
   def self.cart_uses_scenes?
@@ -322,13 +345,17 @@ module Console
     now = Kernel.tick_count
     @warnings = @warnings.select { |w| w[:until_tick] > now }
     return if @warnings.size == 0
+    # Pixel mode lays the warnings out on the logical grid, one font line
+    # apart; outside it the spacing is the desktop one.
+    step = Pixel.on? ? 10 : 18
+    edge = Pixel.on? ? 2 : 10
     @warnings.each_with_index do |w, i|
       draw.text w[:text],
-                x: 10,
-                y: @screen[:h] - 10 - (i * 18),
+                x: edge,
+                y: @screen[:h] - edge - (i * step),
                 anchor_y: 1.0,
                 size_enum: -3,
-                color: Palette::COLORS[:warn]
+                color: :warn
     end
   end
 
@@ -578,7 +605,7 @@ module Console
 
     # The whole screen as a rect.
     def screen_rect
-      Console::Geom.screen_rect args.grid
+      Console::Geom.screen_rect Console.logical_grid
     end
 
     # Persistent key/value store the UI widgets use for their own state
@@ -843,6 +870,68 @@ module Console
     # Pick a named look: style.theme :paper
     def theme(name)
       Console::Style.theme name
+    end
+
+    # --- pixel mode -------------------------------------------------------
+
+    # Turn pixel mode on for the whole cart, at a logical resolution. Call it
+    # once in setup, before anything is drawn:
+    #
+    #   pixel_mode 320, 180      # 320x180 logical pixels, 4x on 1280x720
+    #
+    # Every coordinate a cart writes from then on is a logical pixel, snapped
+    # to the grid and drawn at the largest integer scale that fits. Text uses
+    # the console's pixel face and every colour resolves through the
+    # sixteen-colour palette.
+    def pixel_mode(width = 320, height = 180)
+      Console::Pixel.enable width, height
+    end
+
+    def pixel_mode?
+      Console::Pixel.on?
+    end
+
+    # Retune the palette, or retarget a console colour token onto it:
+    #
+    #   pixel_palette swap: { accent: :gold }
+    #   pixel_palette colors: { gold: [255, 208, 64] }
+    def pixel_palette(options = {})
+      Console::Pixel.palette options
+    end
+
+    # Define a sprite as a character grid plus a palette. No image file:
+    #
+    #   pixel_sprite :hero, ['..xx..', '.xoo x.'], palette: { 'x' => :ink, 'o' => :sky }
+    #   pixel_sprite :hero_run, frames: [grid_a, grid_b], palette: { ... }
+    #   pixel_sprite :hero_hurt, from: :hero, swap: { 'o' => :wine }
+    #
+    # The first row is the TOP row; '.' and ' ' are transparent.
+    def pixel_sprite(name, grid = nil, options = {})
+      Console::PixelSprite.define Console.args, name, grid, options
+    end
+
+    # Is this the name of a pixel-grid sprite?
+    def pixel_sprite?(name)
+      Console::PixelSprite.defined? name
+    end
+
+    # --- music written as data --------------------------------------------
+
+    # Register a chiptune written as data. Nothing is rendered until it is
+    # first played (or render_tune asks for it):
+    #
+    #   tune :overworld, bpm: 132,
+    #        lead: 'e5:2 g5:2 e5:2 c5:2',
+    #        bass: 'c3:4 .:4 g2:4 .:4',
+    #        drums: 'k:4 h:2 s:4 h:2',
+    #        loop: 16
+    def tune(name, spec = {})
+      Console.audio.tune name, spec
+    end
+
+    # Render a tune ahead of its first play, so the first note is not late.
+    def render_tune(name)
+      Console.audio.render_tune name
     end
 
     # --- levels -----------------------------------------------------------

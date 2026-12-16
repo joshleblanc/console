@@ -36,8 +36,10 @@ module Console
       @args
     end
 
+    # The screen the camera centres on: the logical pixel screen in pixel
+    # mode, the device grid otherwise.
     def grid
-      @args.grid
+      Pixel.on? ? Pixel.grid : @args.grid
     end
 
     # Centre of the screen. Named `screen_center_*` so it cannot be confused
@@ -168,6 +170,18 @@ module Console
 
     # Pointer position in world space, accounting for camera and shake.
     def pointer_world
+      # Pixel mode only: the input snapshot is in logical pixels, the space
+      # this camera works in, so it is the only correct source there.
+      #
+      # Outside pixel mode the raw mouse is kept exactly as it was. The
+      # snapshot is not the same thing: it follows the first touch point when
+      # the mouse has no focus, and a scripted pointer (bin/look, a cart's
+      # scripted intro) outranks the hardware -- so preferring it for every
+      # cart would change what a cart that never opted into pixel mode sees.
+      if Console::Pixel.on? && Console.respond_to?(:input) && Console.input
+        ptr = Console.input.pointer
+        return to_world(ptr[:x], ptr[:y]) if ptr
+      end
       p = @args.inputs.mouse
       to_world p.x, p.y
     end
