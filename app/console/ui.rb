@@ -72,6 +72,37 @@ module Console
       rec
     end
 
+    # Mix two colours; t is 0 for the first and 1 for the second.
+    def blend(a, b, t)
+      ca = Palette.to_hash a
+      cb = Palette.to_hash b
+      { r: ((ca[:r] * (1 - t)) + (cb[:r] * t)).to_i,
+        g: ((ca[:g] * (1 - t)) + (cb[:g] * t)).to_i,
+        b: ((ca[:b] * (1 - t)) + (cb[:b] * t)).to_i }
+    end
+
+    # The console's built-in interface sounds, played on state EDGES only: a
+    # button held under the pointer for a second must not play a second time.
+    # A cart gets hover, press and confirm feedback without registering a
+    # sound or writing a line of audio code; `sound: false` on a button, or
+    # Style.set(:ui_sounds, false), turns it off.
+    def ui_sound(rec, hovered, pressed, clicked, enabled, disabled)
+      return nil unless enabled && !disabled && Style.get(:ui_sounds)
+      audio = @console.audio
+      return nil if audio.nil?
+      prev = rec[:snd]
+      rec[:snd] = { h: hovered, p: pressed }
+      return nil if prev.nil?
+      if clicked
+        audio.sfx :ui_confirm
+      elsif pressed && !prev[:p]
+        audio.sfx :ui_press
+      elsif hovered && !prev[:h]
+        audio.sfx :ui_hover
+      end
+      nil
+    end
+
     def approach_value(current, target, step)
       d = target - current
       return target if d.abs <= 0.001
@@ -409,10 +440,22 @@ module Console
       text = opts.delete(:text) || ''
       id = opts.delete(:id) || text
       on_click = opts.delete(:on_click)
+      # primary: true (or primary: :accent2 for a coloured one) is the main
+      # action on a screen: an accent fill, dark ink and a soft glow, so it
+      # cannot be mistaken for the secondary buttons beside it.
+      primary_opt = opts.delete(:primary)
+      primary = primary_opt ? true : false
+      primary_color = primary_opt.is_a?(Symbol) ? primary_opt : Style.get(:accent)
+      sound = opts.key?(:sound) ? (opts.delete(:sound) ? true : false) : true
       color = opts.delete(:color) || Style.get(:panel)
       active_color = opts.delete(:active_color) || Style.get(:accent)
       disabled = opts.delete(:disabled) ? true : false
       hover_color = opts.delete(:hover_color) || Style.get(:panel_hi)
+      if primary
+        color = primary_color
+        hover_color = blend primary_color, :white, 0.22
+        active_color = blend primary_color, :dark, 0.2
+      end
       shadow = opts.key?(:shadow) ? opts.delete(:shadow) : Style.get(:shadow)
       accent = opts.delete(:accent)
       accent = Style.get(:accent) if accent.nil?
@@ -425,7 +468,11 @@ module Console
       text_color = opts.delete(:text_color)
       atc_given = opts.key?(:active_text_color)
       active_text_color = opts.delete(:active_text_color) || :dark
+      role_given = opts.key?(:role)
       role = opts.delete(:role) || :body
+      # A two-line button steps its caption down one step, so caption plus
+      # subline still fit a normal row. An explicit role: is always honoured.
+      role = :small if sub && !role_given
       sub_role = opts.delete(:sub_role)
       radius = widget_radius(opts)
       elevation = opts.key?(:elevation) ? opts.delete(:elevation) : nil
@@ -463,6 +510,7 @@ module Console
       pressed = !disabled && (held_press || clicked)
       motion = advance_motion key, hovered ? 1.0 : 0.0,
                               pressed ? 1.0 : 0.0, focused ? 1.0 : 0.0
+      ui_sound motion, hovered, pressed, clicked, sound, disabled
       lift = (motion[:h] * 2.0) - (motion[:p] * 2.0)
 
       # The button lifts under the pointer. A control that gives no
@@ -497,6 +545,9 @@ module Console
             else
               tc_given ? text_color : Style.get(:text)
             end
+      # A primary button is filled with the accent, so its ink stays dark in
+      # every state instead of flipping to white on hover.
+      ink = :dark if primary && !disabled && !tc_given
       cap_c = ink
       val_c = disabled ? Style.get(:muted) : (value_color || ink)
       sub_c = if disabled
@@ -509,6 +560,7 @@ module Console
                 Style.get(:muted)
               end
 
+      sub_c = :dark if primary && !disabled && !sub_color
       border_c = if disabled
                    Palette.to_hash(Style.get(:border), 130)
                  elsif lit && accent
@@ -522,6 +574,15 @@ module Console
       # The plate moves with the eased state: hover lifts it, press pushes it
       # down. The hit rect r stays put so the pointer never loses the control.
       plate = { x: r[:x], y: r[:y] + lift, w: r[:w], h: r[:h] }
+      # The main action glows. The glow breathes, which costs nothing: the
+      # radial texture is cached by shape and the alpha is a sprite tint.
+      if primary && !disabled
+        glow_a = (44 + (28 * Math.sin(Kernel.tick_count * 0.095))).to_i
+        draw.radial_gradient({ x: plate[:x] - 18, y: plate[:y] - 18,
+                               w: plate[:w] + 36, h: plate[:h] + 36,
+                               alpha: glow_a },
+                             primary_color, nil)
+      end
       draw.panel plate.merge(color: bg, border_color: border_c,
                              radius: radius, elevation: elev)
       # Keyboard focus shows a ring that breathes in with the motion value,
@@ -530,12 +591,13 @@ module Console
         pad = 2
         ring = { x: plate[:x] - pad, y: plate[:y] - pad,
                  w: plate[:w] + (pad * 2), h: plate[:h] + (pad * 2) }
-        draw.border ring.merge(color: accent || Style.get(:accent),
+        ring_c = primary ? :white : (accent || Style.get(:accent))
+        draw.border ring.merge(color: ring_c,
                                alpha: (60 + (195 * motion[:f])).to_i), 2
       end
       # An accent bar on the left. It grows in with the hover/focus motion
       # and thickens on press, so a state change is never colour-only.
-      if lit && accent && w > 6
+      if lit && accent && w > 6 && !primary
         my = h >= 12 ? 4 : 2
         bar_t = motion[:h]
         bar_t = motion[:f] if motion[:f] > bar_t
@@ -552,7 +614,10 @@ module Console
 
       # The caption, and a second line under it when there is one.
       cap_spec = { role: role }
-      sub_spec = sub_role ? { role: sub_role } : { size_px: 14 }
+      # The subline takes the caption's size and weight but not its letter
+      # spacing: it is a sentence, not furniture, and tracking would push it
+      # out of a short row.
+      sub_spec = { role: sub_role || :caption, track: 0 }
       val_w = value.nil? ? 0 : draw.measure_text(value.to_s, cap_spec)[0]
       zone_l = x + 10
       zone_r = x + w - 12 - (value.nil? ? 0 : val_w + 8)
@@ -579,10 +644,10 @@ module Console
         sub_y = py + 1 if sub_y < py + 1
         cap_y = py + h - 2 if cap_y > py + h - 2
         cap_y = py + 2 if cap_y < py + 2
-        draw.text sub.to_s, x: (a == :center ? cap_x : zone_l),
-                  y: sub_y, anchor_x: (a == :center ? 0.5 : 0.0),
-                  color: sub_c, size_px: sub_spec[:size_px],
-                  role: sub_role
+        draw.text sub.to_s, { x: (a == :center ? cap_x : zone_l),
+                              y: sub_y,
+                              anchor_x: (a == :center ? 0.5 : 0.0),
+                              color: sub_c }.merge(sub_spec)
       end
       draw.text text, x: cap_x, y: cap_y,
                 anchor_x: cap_ax, anchor_y: 0.5, color: cap_c,

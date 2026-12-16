@@ -60,8 +60,8 @@ usage: ./update-library [--site=<url>] [--dry-run]
   --help        this text.
 
 Downloads <site>/console/library.zip (public, no login), verifies it, and
-replaces this console's app/console/ plus the library's fonts, font.ttf and
-tiny.ttf, with the copy the site serves. Nothing changes when the site's version
+replaces this console's app/console/ plus the library's fonts and their licence
+texts with the copy the site serves. Nothing changes when the site's version
 is not newer than the installed one.
 USAGE
 }
@@ -352,7 +352,7 @@ fi
 # this version ships are touched: a version without tiny.ttf is not a reason to
 # delete the console's tiny.ttf.
 FONTS=""
-for font in font.ttf tiny.ttf; do
+for font in font.ttf font-bold.ttf font-migu.ttf tiny.ttf OFL-roboto.txt IPA-migu.txt; do
   if [ -f "$WORK/$font" ]; then
     mv -f "$WORK/$font" "$DIR/$font"
     FONTS="$FONTS $font"

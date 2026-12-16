@@ -176,7 +176,7 @@ echo CART_STYLE.md checklist -- score every PNG above, on every frame:
 echo.
 echo   [ ] 1  art direction: one sentence at the top of the cart file, naming
 echo          subject, light, palette and mood
-echo   [ ] 2  type: role: only; nothing under 16px except a tracked :caption
+echo   [ ] 2  type: role: only; nothing under 16px
 echo   [ ] 3  type: at most three roles on one screen; body is :body or larger
 echo   [ ] 4  type: exactly one :display or :title, and it is the subject
 echo   [ ] 5  surfaces: filled, rounded (4-8px), elevated -- never border-only

@@ -191,10 +191,14 @@ cp -R "$CART_SRC" "$STAGE/carts/$CART"
 # A cart may be its own repository; its history is not part of the game.
 rm -rf "$STAGE/carts/$CART/.git"
 
-# 3. Fonts. DragonRuby reads these from the game root, so they cannot live
-#    inside a cart; the console ships its own copy for a standalone build.
-[ -f font.ttf ] && cp font.ttf "$STAGE/font.ttf"
-[ -f tiny.ttf ] && cp tiny.ttf "$STAGE/tiny.ttf"
+# 3. Fonts, and the licence texts that have to travel with them. DragonRuby
+#    reads fonts from the game root, so they cannot live inside a cart; the
+#    console ships its own copy for a standalone build.
+for font in font.ttf font-bold.ttf font-migu.ttf tiny.ttf OFL-roboto.txt IPA-migu.txt; do
+  if [ -f "$font" ]; then
+    cp "$font" "$STAGE/$font"
+  fi
+done
 
 # 4. Metadata.
 #

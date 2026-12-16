@@ -134,7 +134,7 @@ module Console
     end
 
     # Effects draw in the order they belong in the stack: shockwave rings
-    # beneath, sparkles above them, then particle squares on top. Everything
+    # beneath, sparkles above them, then the particles on top. Everything
     # goes through Console::Draw's ordered primitives, so calling this before
     # a HUD keeps the HUD above the effects.
     def draw(draw)
@@ -165,8 +165,12 @@ module Console
       end
       @list.each do |p|
         s = p[:size]
-        draw.rect x: p[:x] - (s / 2.0), y: p[:y] - (s / 2.0), w: s, h: s,
-                  color: p[:color], alpha: (p[:alpha] * p[:life] / p[:max]).to_i
+        # Round, not square: a burst of axis-aligned rectangles reads as a
+        # debug overlay. The disc texture is cached by size, so a particle is
+        # still one sprite however many are on screen.
+        draw.circle x: p[:x], y: p[:y], r: (s / 2.0),
+                    color: p[:color],
+                    alpha: (p[:alpha] * p[:life] / p[:max]).to_i
       end
     end
 

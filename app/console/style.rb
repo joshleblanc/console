@@ -14,24 +14,34 @@
 #   draw.text 'PAUSED', x: 640, y: 360, role: :display
 #   draw.text 'hull',   x: 40,  y: 690, role: :body
 #
-#   role      px  track   use
-#   display   64    2     title screens, score -- nothing on a gameplay screen
-#   title     40    1     screen and dialog headings
-#   heading   28    1     panel titles, section breaks
-#   body      20    0     the default: anything a player reads
-#   small     17    0     secondary and dense readouts
-#   caption   14    2     tracked caps furniture (a label above a value)
+#   role      px  track  weight    use
+#   display   104   3    bold      title screens, a wordmark, a score that IS
+#                                  the screen -- about 8% of the screen width
+#   title     64    1    bold      screen and dialog headings
+#   heading   42    1    bold      panel titles, section breaks
+#   body      26    0    regular   the default: anything a player reads,
+#                                  about 2% of the screen width
+#   small     21    0    regular   secondary and dense readouts
+#   caption   17    2    regular   tracked caps furniture (a label above a
+#                                  value)
 #
-# The ramp is sized for a 1280x720 desktop window: body text at 20px fills a
-# normal panel at 1.0x, and the steps above it are about 1.4x apart, so
-# hierarchy is visible at arm's length without the screen turning into a
-# poster.
+# The ramp is sized for a 1280x720 desktop window. Body text at 26px is 2.0%
+# of the screen width and a wordmark at 104px is 8.1%: large enough that a
+# screen reads at arm's length, which is the difference between a game that
+# looks designed and one that looks like a debug overlay.
 #
-# Two fonts ship with the console, and ./bin/publish-cart copies both into a
-# published build because DragonRuby reads fonts from the game root only:
+# Roles carry a WEIGHT as well as a size, and the console ships a real pair:
 #
-#   font.ttf   the proportional face, and the default for text
-#   tiny.ttf   the mono face, for numbers and terminals (token :font_mono)
+#   font.ttf        Roboto Regular -- body, small, caption
+#   font-bold.ttf   Roboto Bold    -- display, title, heading
+#   font-migu.ttf   Migu 1M        -- opt-in, for CJK carts (token :font_cjk)
+#   tiny.ttf        the mono face  -- columns of numbers (token :font_mono)
+#
+# DragonRuby has no font fallback: a glyph that is not in the face a label
+# names renders as an empty box, which is why the Latin pair is the default
+# and the CJK face is a token a cart opts into rather than the other way
+# round. The OFL and IPA licence texts ship next to the fonts at the console
+# root (OFL-roboto.txt, IPA-migu.txt).
 #
 # The theme table is deliberately small: a theme names a look, it does not
 # file away a cart's whole visual language. Anything a cart changes for one
@@ -46,7 +56,9 @@ module Console
     DEFAULTS = {
       # type
       font: 'font.ttf',
+      font_bold: 'font-bold.ttf',
       font_mono: 'tiny.ttf',
+      font_cjk: 'font-migu.ttf',
       size_enum: 0,
       size_px: nil,
       # ink and surfaces
@@ -71,18 +83,22 @@ module Console
       radius: 6,
       elevation: { low: 2, mid: 6, high: 12 },
       # Desktop pointer targets in pixels, not phone tap targets.
-      target: { pointer: 40, primary: 52 }
+      target: { pointer: 40, primary: 52 },
+      # ui.button plays a hover, press and confirm sound unless a cart says
+      # otherwise (per button with sound: false, or globally with this token).
+      ui_sounds: true
     }
 
     # The type scale. track is letter spacing in pixels, applied by draw.text
-    # when the role (or an explicit track:) asks for it.
+    # when the role (or an explicit track:) asks for it; weight picks the face
+    # from the pair the console ships.
     TYPE = {
-      display: { px: 64, track: 2 },
-      title:   { px: 40, track: 1 },
-      heading: { px: 28, track: 1 },
-      body:    { px: 20, track: 0 },
-      small:   { px: 17, track: 0 },
-      caption: { px: 14, track: 2 }
+      display: { px: 104, track: 3, weight: :bold },
+      title:   { px: 64,  track: 1, weight: :bold },
+      heading: { px: 42,  track: 1, weight: :bold },
+      body:    { px: 26,  track: 0, weight: :regular },
+      small:   { px: 21,  track: 0, weight: :regular },
+      caption: { px: 17,  track: 2, weight: :regular }
     }
 
     # Named token sets. :default is the base look and applies nothing, so
@@ -106,18 +122,18 @@ module Console
         selection: :panel_hi
       },
       # Dense: the same screen holding more rows. The ramp drops about one
-      # step and the targets tighten, but nothing goes under the 14px caption
+      # step and the targets tighten, but nothing goes under the 16px caption
       # floor or the 36px pointer target.
       compact: {
         radius: 4,
         target: { pointer: 36, primary: 46 },
         type: {
-          display: { px: 48, track: 2 },
-          title:   { px: 32, track: 1 },
-          heading: { px: 24, track: 1 },
-          body:    { px: 18, track: 0 },
-          small:   { px: 16, track: 0 },
-          caption: { px: 14, track: 2 }
+          display: { px: 78, track: 2, weight: :bold },
+          title:   { px: 48, track: 1, weight: :bold },
+          heading: { px: 32, track: 1, weight: :bold },
+          body:    { px: 22, track: 0, weight: :regular },
+          small:   { px: 19, track: 0, weight: :regular },
+          caption: { px: 16, track: 2, weight: :regular }
         }
       }
     }
@@ -197,12 +213,22 @@ module Console
       @theme
     end
 
-    # The type scale entry for a role, as { px:, track: }. An unknown role
-    # falls back to :body instead of drawing at whatever DragonRuby defaults
-    # to.
+    # The type scale entry for a role, as { px:, track:, weight:, font: }.
+    # An unknown role falls back to :body instead of drawing at whatever
+    # DragonRuby defaults to.
     def type(role = :body)
       spec = @type[role.to_sym] || @type[:body]
-      { px: spec[:px], track: spec[:track] }
+      weight = spec[:weight] || :regular
+      { px: spec[:px], track: spec[:track], weight: weight,
+        font: font_for(weight) }
+    end
+
+    # The face a weight names: :bold is the bold file of the pair, anything
+    # else is the regular one. A cart that swaps :font for its own file gets
+    # the console's bold face for the display roles unless it also sets
+    # :font_bold.
+    def font_for(weight)
+      weight.to_s == 'bold' ? get(:font_bold) : get(:font)
     end
 
     # Change one role's step (a theme does the same thing through :type):
@@ -211,7 +237,8 @@ module Console
     def set_type(role, options = {})
       current = type role
       spec = { px: options[:px] || current[:px],
-               track: options[:track].nil? ? current[:track] : options[:track] }
+               track: options[:track].nil? ? current[:track] : options[:track],
+               weight: options[:weight] || current[:weight] }
       @type[role.to_sym] = spec
       spec
     end
@@ -230,18 +257,20 @@ module Console
       table
     end
 
-    # Merge a role => { px:, track: } table over the current ramp. Both keys
-    # are optional per role, so a theme changes one step without restating
-    # the whole scale. Track 0 is meaningful, which is why it is tested for
-    # nil rather than for truthiness.
+    # Merge a role => { px:, track:, weight: } table over the current ramp.
+    # Every key is optional per role, so a theme changes one step without
+    # restating the whole scale. Track 0 is meaningful, which is why it is
+    # tested for nil rather than for truthiness.
     def merge_type_table(base, overrides)
       return base if overrides.nil?
       table = {}
       base.each { |role, spec| table[role] = spec.dup }
       overrides.each do |role, spec|
-        current = table[role.to_sym] || { px: TYPE[:body][:px], track: 0 }
+        current = table[role.to_sym] ||
+                  { px: TYPE[:body][:px], track: 0, weight: :regular }
         table[role.to_sym] = { px: spec[:px] || current[:px],
-                               track: spec[:track].nil? ? current[:track] : spec[:track] }
+                               track: spec[:track].nil? ? current[:track] : spec[:track],
+                               weight: spec[:weight] || current[:weight] }
       end
       table
     end

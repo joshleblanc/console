@@ -346,10 +346,12 @@ if errorlevel 1 (
 rem  A cart may be its own repository; its history is not part of the game.
 if exist "%STAGE%\carts\%CART%\.git" rd /s /q "%STAGE%\carts\%CART%\.git"
 
-rem  3. Fonts. DragonRuby reads these from the game root, so they cannot live
-rem     inside a cart; the console ships its own copy for a standalone build.
-if exist "font.ttf" copy /y "font.ttf" "%STAGE%\font.ttf" >nul
-if exist "tiny.ttf" copy /y "tiny.ttf" "%STAGE%\tiny.ttf" >nul
+rem  3. Fonts, and the licence texts that have to travel with them. DragonRuby
+rem     reads fonts from the game root, so they cannot live inside a cart; the
+rem     console ships its own copy for a standalone build.
+for %%F in (font.ttf font-bold.ttf font-migu.ttf tiny.ttf OFL-roboto.txt IPA-migu.txt) do (
+  if exist "%%F" copy /y "%%F" "%STAGE%\%%F" >nul
+)
 
 rem ============================================================================
 rem  4. metadata

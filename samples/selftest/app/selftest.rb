@@ -319,21 +319,39 @@ class StyleSuite
   end
 
   test 'the ramp is the documented one' do
-    assert_equal 64, Console::Style.type(:display)[:px]
-    assert_equal 40, Console::Style.type(:title)[:px]
-    assert_equal 28, Console::Style.type(:heading)[:px]
-    assert_equal 20, Console::Style.type(:body)[:px]
-    assert_equal 17, Console::Style.type(:small)[:px]
-    assert_equal 14, Console::Style.type(:caption)[:px]
+    assert_equal 104, Console::Style.type(:display)[:px]
+    assert_equal 64, Console::Style.type(:title)[:px]
+    assert_equal 42, Console::Style.type(:heading)[:px]
+    assert_equal 26, Console::Style.type(:body)[:px]
+    assert_equal 21, Console::Style.type(:small)[:px]
+    assert_equal 17, Console::Style.type(:caption)[:px]
     assert_equal 2, Console::Style.type(:caption)[:track]
     assert_equal 0, Console::Style.type(:body)[:track]
+    assert_equal :bold, Console::Style.type(:display)[:weight]
+    assert_equal :bold, Console::Style.type(:title)[:weight]
+    assert_equal :bold, Console::Style.type(:heading)[:weight]
+    assert_equal :regular, Console::Style.type(:body)[:weight]
+    assert_equal :regular, Console::Style.type(:small)[:weight]
+    assert_equal :regular, Console::Style.type(:caption)[:weight]
+  end
+
+  test 'body type is 1.9-2.2% of the screen width and the wordmark 8-9%' do
+    grid_w = $args.grid.w.to_f
+    body = (Console::Style.type(:body)[:px] / grid_w) * 100
+    display = (Console::Style.type(:display)[:px] / grid_w) * 100
+    assert_between body, 1.9, 2.2,
+                   "body type is #{body.round(2)}% of the screen width"
+    assert_between display, 8.0, 9.0,
+                   "the wordmark is #{display.round(2)}% of the screen width"
   end
 
   test 'a role reaches the renderer as size_px' do
     Console.draw.text 'score 1234', x: 0, y: 0, role: :title
-    assert_equal 40, last_label[:size_px]
+    assert_equal 64, last_label[:size_px]
+    assert_equal 'font-bold.ttf', last_label[:font]
     Console.draw.text 'score 1234', x: 0, y: 0, role: :body
-    assert_equal 20, last_label[:size_px]
+    assert_equal 26, last_label[:size_px]
+    assert_equal 'font.ttf', last_label[:font]
   end
 
   test 'text falls back to the bundled proportional face' do
@@ -345,7 +363,7 @@ class StyleSuite
 
   test 'ui.label carries a role through to the renderer' do
     Console.ui.label text: 'Panel title', x: 0, y: 0, role: :heading
-    assert_equal 28, last_label[:size_px]
+    assert_equal 42, last_label[:size_px]
   end
 
   test 'an explicit font still wins over the default' do
@@ -355,7 +373,7 @@ class StyleSuite
 
   test 'an unknown role falls back to the body step' do
     Console.draw.text 'no such role', x: 0, y: 0, role: :banner
-    assert_equal 20, last_label[:size_px]
+    assert_equal 26, last_label[:size_px]
   end
 
   test 'a tracked role is drawn glyph by glyph' do
@@ -393,7 +411,7 @@ class StyleSuite
       assert_equal 12, Console::Style.type(:title)[:px]
       assert_equal 1, Console::Style.type(:title)[:track]
     end
-    assert_equal 40, Console::Style.type(:title)[:px]
+    assert_equal 64, Console::Style.type(:title)[:px]
   end
 
   test 'a theme applies a whole token set' do
@@ -404,7 +422,7 @@ class StyleSuite
 
   test 'a theme may restate the ramp' do
     Console::Style.theme :compact
-    assert_equal 32, Console::Style.type(:title)[:px]
+    assert_equal 48, Console::Style.type(:title)[:px]
     assert_equal 36, Console::Style.get(:target)[:pointer]
   end
 
@@ -420,7 +438,7 @@ class StyleSuite
     Console::Style.set_type :title, px: 12, track: 4
     Console::Style.reset!
     assert_equal Console::Style::DEFAULTS[:accent], Console::Style.get(:accent)
-    assert_equal 40, Console::Style.type(:title)[:px]
+    assert_equal 64, Console::Style.type(:title)[:px]
     assert_equal 1, Console::Style.type(:title)[:track]
   end
 
@@ -941,7 +959,7 @@ class DrawSuite
     Console.draw.vgradient({ x: 0, y: 0, w: 100, h: 40 }, :panel, :panel_d, 4)
     assert_equal 4, emitted_sprites.size
     assert_equal 0, emitted_sprites.first[:y], 'the first band is the bottom one'
-    assert_equal 40, emitted_sprites.first[:r], 'panel is 40,42,56'
+    assert_equal 50, emitted_sprites.first[:r], 'panel is 50,55,80'
   end
 
   test 'hgradient draws a stack of bands from the left colour across' do
@@ -949,7 +967,7 @@ class DrawSuite
     Console.draw.hgradient({ x: 0, y: 0, w: 100, h: 40 }, :panel, :panel_d, 5)
     assert_equal 5, emitted_sprites.size
     assert_equal 0, emitted_sprites.first[:x]
-    assert_equal 40, emitted_sprites.first[:r]
+    assert_equal 50, emitted_sprites.first[:r]
   end
 
   test 'tracked draws one label per glyph' do
@@ -1160,9 +1178,17 @@ class DrawSuite
   end
 
   test 'measure matches the documented font metrics' do
+    # With no size and no face named, measure is body text: 26px Roboto
+    # Regular, the same thing draw.text draws for a role-less string.
     w, h = Console.draw.measure 'hello'
-    assert_almost_equal 49.5, w, 0.6
-    assert_almost_equal 22.0, h, 0.6
+    body = Console.draw.measure_text 'hello', role: :body
+    assert_almost_equal body[0], w, 0.01
+    assert_almost_equal body[1], h, 0.01
+    assert_between h, 24, 34, "body text measures #{h}px tall"
+    assert_between w, 45, 85, "five body glyphs measure #{w}px wide"
+    # An explicit size still measures at that size.
+    small = Console.draw.measure 'hello', nil, 14, nil
+    assert small[0] < w, 'a smaller explicit size measures narrower'
   end
 
   test 'bar clamps the fill to the track' do
@@ -1930,7 +1956,7 @@ class UISuite
       assert_equal false, r[:hovered]
       body = skin_prim
       assert_not_nil body, 'the button body should be a 9-slice skin'
-      assert_equal 40, skin_color(body)[:r], 'resting button keeps the panel color'
+      assert_equal 50, skin_color(body)[:r], 'resting button keeps the panel color'
 
       reset
       Console.input.pointer[:x] = 50
@@ -1939,7 +1965,7 @@ class UISuite
       assert r[:hovered]
       body = skin_prim
       assert_not_nil body, 'the button body should be a 9-slice skin'
-      assert_equal 58, skin_color(body)[:r], 'hover uses panel_hi'
+      assert_equal 82, skin_color(body)[:r], 'hover uses panel_hi'
       Console.input.pointer[:pressed] = false
 
       reset
@@ -1950,7 +1976,7 @@ class UISuite
       assert r[:focused]
       body = skin_prim
       assert_not_nil body, 'the button body should be a 9-slice skin'
-      assert_equal 35, skin_color(body)[:r], 'keyboard focus uses the selection color'
+      assert_equal 40, skin_color(body)[:r], 'keyboard focus uses the selection color'
       Console.ui_store.delete 'ui_focus'
 
       reset
@@ -1963,7 +1989,7 @@ class UISuite
       assert_not_nil body, 'the button body should be a 9-slice skin'
       assert_equal 96, skin_color(body)[:r], 'clicked uses the accent fill'
       cap = emitted_labels.find { |l| l[:text] == 'GO' }
-      assert_equal 24, cap[:r], 'clicked caption defaults to dark ink'
+      assert_equal 9, cap[:r], 'clicked caption defaults to dark ink'
       Console.input.pointer[:pressed] = false
 
       reset
@@ -1983,14 +2009,14 @@ class UISuite
       assert_equal 0, fired.size, 'on_click must not fire while disabled'
       body = skin_prim
       assert_not_nil body, 'the button body should be a 9-slice skin'
-      assert_equal 28, skin_color(body)[:r], 'disabled uses panel_d'
+      assert_equal 26, skin_color(body)[:r], 'disabled uses panel_d'
       accent_sprites = emitted_sprites.select do |s|
         s[:r] == 96 && s[:g] == 200 && s[:b] == 255
       end
       assert_equal 0, accent_sprites.size,
                    'a disabled button must not show focus accents'
       cap = emitted_labels.find { |l| l[:text] == 'GO' }
-      assert_equal 150, cap[:r], 'disabled caption is muted'
+      assert_equal 184, cap[:r], 'disabled caption is muted'
       Console.ui_store.delete 'ui_focus'
     end
   end
@@ -2068,7 +2094,7 @@ class UISuite
     assert_equal 1.0, r9[:perc]
     plate = emitted_sprites.find do |s|
       s[:x] > r9[:rect][:x] && s[:x] < r9[:rect][:x] + r9[:rect][:w] &&
-        s[:r] == 28 && s[:g] == 29 && s[:b] == 40
+        s[:r] == 26 && s[:g] == 29 && s[:b] == 46
     end
     assert plate, 'the caption should sit on a panel_d plate'
   end
@@ -2100,7 +2126,7 @@ class UISuite
              s[:y] + s[:h] <= r[:y] + r[:h] + 0.01,
              "the chip skin #{s.inspect} escapes its rect #{r.inspect}"
     end
-    assert_equal 24, label[:r], 'custom text color should reach the label'
+    assert_equal 9, label[:r], 'custom text color should reach the label'
   end
 
   test 'status_bar money chip is measured, accent2 and right aligned' do
@@ -2138,7 +2164,7 @@ class UISuite
     assert_almost_equal grid.w - 20 - chip_w, min_x, 0.01,
                         'the chip right edge sits at the w-20 margin'
     fill = skin_color(centre || plates[0])
-    assert_equal 28, fill[:r], 'money chip uses panel_d'
+    assert_equal 26, fill[:r], 'money chip uses panel_d'
     assert_equal 29, fill[:g], 'money chip uses panel_d'
     assert chip_label[:x] > min_x, 'the label sits inside the plate'
     assert chip_label[:x] + mtw <= min_x + chip_w,
@@ -2182,8 +2208,9 @@ class UISuite
     sub = emitted_labels.find { |l| l[:text] == 'adjust settings' }
     assert cap, 'the caption should be drawn'
     assert sub, 'the subline should be drawn'
-    cw, ch = Console.draw.measure('OPTIONS', nil, 20, nil)
-    sw, sh = Console.draw.measure('adjust settings', nil, 14, nil)
+    cw, ch = Console.draw.measure_text('OPTIONS', role: :small)
+    sw, sh = Console.draw.measure_text('adjust settings',
+                                       role: :caption, track: 0)
     assert cap[:y] + (ch / 2.0) <= r[:rect][:y] + 44 + 0.01,
            'the caption must not poke above the row'
     assert cap[:y] - (ch / 2.0) >= r[:rect][:y] - 0.01,
@@ -2192,8 +2219,21 @@ class UISuite
            'the subline should sit under the caption with a gap'
     assert sub[:y] >= r[:rect][:y] - 0.01,
            'the subline must not poke below the row'
-    assert_equal 20, cap[:size_px]
-    assert_equal 14, sub[:size_px]
+    assert_equal 21, cap[:size_px],
+                 'a two-line button steps its caption down one step'
+    assert_equal 17, sub[:size_px], 'the subline is caption-sized'
+  end
+
+  test 'a button subline honours an explicit role and is never letter-spaced' do
+    reset
+    Console.ui.button x: 0, y: 0, w: 260, h: 72, text: 'OPTIONS',
+                      sub: 'adjust settings', role: :heading
+    sub = emitted_labels.find { |l| l[:text] == 'adjust settings' }
+    glyphs = emitted_labels.reject { |l| l[:text] == 'adjust settings' }
+    assert_equal 7, glyphs.size, 'the tracked heading draws glyph by glyph'
+    glyphs.each { |g| assert_equal 42, g[:size_px], 'the explicit role is honoured' }
+    assert sub, 'the subline is one label, not a row of tracked glyphs'
+    assert_equal 17, sub[:size_px]
   end
 
   test 'tiny widgets emit no negative-size or overflowing sprites' do
@@ -2308,6 +2348,7 @@ class RuntimeSuite
     saved = {}
     ivars.each { |iv| saved[iv] = Console.instance_variable_get(iv) }
     saved_bg = $args.outputs.background_color
+    saved_backdrop = Console.backdrop
     begin
       Console.instance_variable_set :@scenes,
                                     Console::SceneController.new($args)
@@ -2338,15 +2379,25 @@ class RuntimeSuite
       Console.tick probe_args
       assert_equal Console::Palette.to_a(:dark), outs.background_color
 
+      clear_emitted!
+      Console.tick probe_args
+      assert emitted_sprites.any? { |s| s[:path].to_s.include?('console_radial_') },
+             'tick paints the console backdrop for a cart that draws none'
+      assert_equal true, Console.backdrop,
+                   'a cart that paints no backdrop keeps the console one'
+
       scenes.define :bg_probe_paint,
                     { render: ->(_) { Console.draw_background(:good) } }
       scenes.goto :bg_probe_paint
       outs.background_color = [99, 99, 99]
       Console.tick probe_args
       assert_equal Console::Palette.to_a(:good), outs.background_color
+      assert_equal false, Console.backdrop,
+                   'background() hands the backdrop to the cart'
     ensure
       ivars.each { |iv| Console.instance_variable_set(iv, saved[iv]) }
       $args.outputs.background_color = saved_bg
+      Console.backdrop = saved_backdrop
     end
   end
 
@@ -4368,9 +4419,9 @@ class Pass1Suite
     opa = $args.pixel_array(op[:path])
     opaque_corner = opa.pixels[0]
     assert_equal 255, alpha_of(opaque_corner)
-    assert_equal 28, red_of(opaque_corner)
+    assert_equal 26, red_of(opaque_corner)
     assert_equal 29, green_of(opaque_corner)
-    assert_equal 40, blue_of(opaque_corner)
+    assert_equal 46, blue_of(opaque_corner)
   end
 
   test 'draw.raw resolves a cart path, infers markers and skips missing assets with a warning' do
@@ -4465,7 +4516,7 @@ class Pass1Suite
     labels.each do |l|
       assert_equal 0.0, l[:anchor_x]
       assert_equal 100, l[:y]
-      assert_equal 14, l[:size_px]
+      assert_equal 17, l[:size_px]
     end
 
     reset
@@ -4484,15 +4535,15 @@ class Pass1Suite
 
     Console.draw.text 'hull', x: 0, y: 0, role: :body, scale: 2.0
     l = emitted_labels.last
-    assert_equal 20, l[:size_px] * 0.5, 'body is 20px before scaling'
-    assert_equal 40, l[:size_px], 'scale doubles the role size'
+    assert_equal 26, l[:size_px] * 0.5, 'body is 26px before scaling'
+    assert_equal 52, l[:size_px], 'scale doubles the role size'
 
     reset
     base = Console.draw.tracked 'HE', x: 0, y: 0, role: :caption
     reset
     big = Console.draw.tracked 'HE', x: 0, y: 0, role: :caption, scale: 2.0
     assert big[:w] > base[:w], 'scale widens tracked text'
-    emitted_labels.each { |gl| assert_equal 28, gl[:size_px] }
+    emitted_labels.each { |gl| assert_equal 34, gl[:size_px] }
   end
 
   test 'measure, measure_text and text_rect agree with the drawn rect' do
@@ -4609,9 +4660,9 @@ class Pass1Suite
     shadow_i = sprites.index(shadow)
     assert shadow_i < body_i, 'the shadow is drawn behind the body'
     fill = skin_color(body)
-    assert_equal 40, fill[:r], 'the default panel fill is Style surface'
-    assert_equal 42, fill[:g]
-    assert_equal 56, fill[:b]
+    assert_equal 50, fill[:r], 'the default panel fill is Style surface'
+    assert_equal 55, fill[:g]
+    assert_equal 80, fill[:b]
 
     reset
     Console.draw.panel x: 0, y: 20, w: 100, h: 60, radius: 8, elevation: :high
@@ -4662,13 +4713,13 @@ class Pass1Suite
       Console.ui.button x: 0, y: 0, w: 120, h: 44, text: 'GO',
                         id: 'pass1_btn', shadow: false
       cap = emitted_labels.find { |l| l[:text] == 'GO' }
-      assert_equal 20, cap[:size_px], 'button captions default to body'
+      assert_equal 26, cap[:size_px], 'button captions default to body'
 
       reset
       Console.ui.button x: 0, y: 0, w: 120, h: 44, text: 'GO',
                         id: 'pass1_btn2', shadow: false, role: :small
       cap = emitted_labels.find { |l| l[:text] == 'GO' }
-      assert_equal 17, cap[:size_px], 'button role: pulls from the ramp'
+      assert_equal 21, cap[:size_px], 'button role: pulls from the ramp'
 
       reset
       Console::Style.with(radius: 0, target: { pointer: 52, primary: 60 }) do
@@ -4699,7 +4750,7 @@ class Pass1Suite
                        shadow: false, pad: 8
       t = emitted_labels.find { |l| l[:text] == 'STATS' }
       assert_not_nil t
-      assert_equal 20, t[:size_px], 'panel titles default to body'
+      assert_equal 26, t[:size_px], 'panel titles default to body'
 
       reset
       Console.ui.panel x: 0, y: 0, w: 220, h: 140, title: 'STATS',
@@ -4708,7 +4759,7 @@ class Pass1Suite
       joined = ''
       glyphs.each do |gl|
         joined += gl[:text]
-        assert_equal 40, gl[:size_px], 'title role is 40px'
+        assert_equal 64, gl[:size_px], 'title role is 64px'
       end
       assert joined.include?('STATS'), 'the title role draws the heading'
 
@@ -4716,7 +4767,7 @@ class Pass1Suite
       Console.ui.chip x: 0, y: 0, text: 'ok', role: :caption
       assert emitted_labels.size == 2, 'caption tracking draws glyph by glyph'
       emitted_labels.each do |gl|
-        assert_equal 14, gl[:size_px]
+        assert_equal 17, gl[:size_px]
         assert_includes %w[o k], gl[:text]
       end
 
@@ -4725,31 +4776,31 @@ class Pass1Suite
       Console.ui.checkbox x: 0, y: 0, key: 'pass1_cb', text: 'ship',
                           role: :small
       cbl = emitted_labels.find { |l| l[:text] == 'ship' }
-      assert_equal 17, cbl[:size_px]
+      assert_equal 21, cbl[:size_px]
 
       reset
       Console.ui.menu x: 0, y: 0, w: 200, items: %w[A B],
                       key: 'pass1_menu', role: :small
       ml = emitted_labels.find { |l| l[:text] == 'A' }
-      assert_equal 17, ml[:size_px]
+      assert_equal 21, ml[:size_px]
 
       reset
       Console.ui.stat_row x: 0, y: 0, w: 200, text: 'Str', value: 50,
                            max: 100, role: :small
       sl = emitted_labels.find { |l| l[:text] == 'Str' }
       sv = emitted_labels.find { |l| l[:text] == '50' }
-      assert_equal 17, sl[:size_px]
-      assert_equal 17, sv[:size_px]
+      assert_equal 21, sl[:size_px]
+      assert_equal 21, sv[:size_px]
 
       reset
       Console.ui.status_bar items: [['Week', '1']], money: 1000,
                              role: :small
       caption = emitted_labels.find { |l| l[:text] == 'W' }
-      assert_equal 14, caption[:size_px], 'captions stay caption-sized'
+      assert_equal 17, caption[:size_px], 'captions stay caption-sized'
       val = emitted_labels.find { |l| l[:text] == '1' }
-      assert_equal 17, val[:size_px], 'status values honour role:'
+      assert_equal 21, val[:size_px], 'status values honour role:'
       cash = emitted_labels.find { |l| l[:text] == '1000 CR' }
-      assert_equal 17, cash[:size_px], 'the money chip honours role:'
+      assert_equal 21, cash[:size_px], 'the money chip honours role:'
     end
   end
 
@@ -4761,9 +4812,9 @@ class Pass1Suite
         s[:w] == 120 && s[:h] == 80 && s[:primitive_marker] == :solid
       end
       assert_not_nil body, 'radius 0 from Style packs the sharp path'
-      assert_equal 58, body[:r], 'surface token picks panel_hi'
-      assert_equal 63, body[:g]
-      assert_equal 82, body[:b]
+      assert_equal 82, body[:r], 'surface token picks panel_hi'
+      assert_equal 91, body[:g]
+      assert_equal 128, body[:b]
       assert emitted_borders.size >= 1
     end
     assert_equal 6, Console::Style.get(:radius)
@@ -5444,6 +5495,380 @@ class Pass2Suite
                             id: 'motion_btn'
       assert_almost_equal 1.0, r[:hover_t], 0.001
       Console.ui.reset_motion
+    end
+  end
+end
+
+# The console's own defaults: the type ramp and its weights, the surface
+# ladder, the default backdrop, the glow helpers and the built-in interface
+# feedback. A cart that writes none of this still gets all of it.
+class DefaultsSuite
+  include Console::Test
+
+  # Records what the UI asked the audio layer to play, without touching the
+  # engine's audio hash.
+  class SoundRecorder
+    attr_reader :played
+
+    def initialize
+      @played = []
+    end
+
+    def sfx(name, options = {})
+      @played << name
+      nil
+    end
+
+    def synth(name = nil, options = {})
+      @played << name
+      nil
+    end
+  end
+
+  def reset
+    clear_emitted!
+  end
+
+  def with_ui_input
+    pointer = Console.input.pointer.dup
+    store = Console.ui_store.dup
+    actions = {}
+    Console.input.actions.each { |k, v| actions[k] = v.dup }
+    begin
+      yield
+    ensure
+      Console.input.pointer.clear
+      pointer.each { |k, v| Console.input.pointer[k] = v }
+      Console.ui_store.clear
+      store.each { |k, v| Console.ui_store[k] = v }
+      Console.input.actions.clear
+      actions.each { |k, v| Console.input.actions[k] = v }
+    end
+  end
+
+  # --- surfaces and type ------------------------------------------------
+
+  test 'the surfaces a cart stacks are at least 1.6:1 apart' do
+    chain = %i[dark panel panel_hi border]
+    i = 0
+    while i < chain.size - 1
+      a = chain[i]
+      b = chain[i + 1]
+      ratio = Console::Palette.contrast(a, b)
+      assert ratio >= 1.6,
+             "#{a} -> #{b} is #{ratio.round(2)}:1, under the 1.6:1 floor"
+      i += 1
+    end
+    assert Console::Palette.contrast(:text, :panel) >= 7.0,
+           'body ink on a panel is comfortably readable'
+    assert Console::Palette.contrast(:muted, :panel) >= 4.5,
+           'secondary ink on a panel passes AA'
+  end
+
+  test 'roles pick their weight: display, title and heading are bold' do
+    reset
+    Console.draw.text 'A', x: 0, y: 0, role: :display
+    assert_equal 'font-bold.ttf', emitted_labels.last[:font]
+    Console.draw.text 'B', x: 0, y: 0, role: :title
+    assert_equal 'font-bold.ttf', emitted_labels.last[:font]
+    Console.draw.text 'C', x: 0, y: 0, role: :heading
+    assert_equal 'font-bold.ttf', emitted_labels.last[:font]
+    Console.draw.text 'D', x: 0, y: 0, role: :body
+    assert_equal 'font.ttf', emitted_labels.last[:font]
+    Console.draw.text 'E', x: 0, y: 0, role: :small
+    assert_equal 'font.ttf', emitted_labels.last[:font]
+    reset
+    Console.draw.text 'F', x: 0, y: 0, role: :caption
+    assert_equal 'font.ttf', emitted_labels.last[:font]
+    assert_equal 'font-bold.ttf', Console::Style.get(:font_bold)
+    assert_equal 'font-migu.ttf', Console::Style.get(:font_cjk)
+  end
+
+  test 'a font token, mono: or an explicit path names the face' do
+    reset
+    Console.draw.text 'x', x: 0, y: 0, font: :mono
+    assert_equal 'tiny.ttf', emitted_labels.last[:font]
+    Console.draw.text 'x', x: 0, y: 0, font: :cjk
+    assert_equal 'font-migu.ttf', emitted_labels.last[:font]
+    Console.draw.text 'x', x: 0, y: 0, font: :bold
+    assert_equal 'font-bold.ttf', emitted_labels.last[:font]
+    Console.draw.text 'x', x: 0, y: 0, mono: true
+    assert_equal 'tiny.ttf', emitted_labels.last[:font]
+    Console.draw.text 'x', x: 0, y: 0, font: 'font-bold.ttf'
+    assert_equal 'font-bold.ttf', emitted_labels.last[:font]
+  end
+
+  test 'text with no role and no size is body text, and measure agrees' do
+    reset
+    r = Console.draw.text 'hello', x: 0, y: 0
+    l = emitted_labels.last
+    assert_equal Console::Style.type(:body)[:px], l[:size_px]
+    assert_equal 'font.ttf', l[:font]
+    m = Console.draw.measure 'hello'
+    assert_almost_equal r[:w], m[0], 0.01
+    assert_almost_equal r[:h], m[1], 0.01
+    mt = Console.draw.measure_text 'hello', role: :body
+    assert_almost_equal mt[0], m[0], 0.01
+  end
+
+  # --- glow -------------------------------------------------------------
+
+  test 'a pulsing glow reuses one radial texture whatever alpha it is drawn at' do
+    textures = Console.draw.instance_variable_get :@textures
+    reset
+    Console.draw.radial_gradient({ x: 0, y: 0, w: 120, h: 120 }, :accent, nil)
+    first = emitted_sprites.last[:path]
+    before = textures.size
+    paths = []
+    alphas = []
+    24.times do |i|
+      reset
+      Console.draw.radial_gradient({ x: 0, y: 0, w: 120, h: 120,
+                                     alpha: 10 + (i * 10) }, :accent, nil)
+      prim = emitted_sprites.last
+      paths << prim[:path]
+      alphas << prim[:a]
+    end
+    assert_equal 1, paths.uniq.size, 'one texture for every alpha'
+    assert_equal first, paths[0], 'and it is the one the first draw made'
+    assert alphas.uniq.size > 4, 'the alpha is a tint on the sprite'
+    assert_equal before, textures.size,
+                 'pulsing a glow allocates no texture'
+    reset
+    Console.draw.glow_circle x: 100, y: 100, r: 60, color: :accent, alpha: 120
+    assert_equal first, emitted_sprites.last[:path],
+                 'glow_circle shares the same cached falloff'
+  end
+
+  test 'glow_line draws a rotated falloff halo around a bright core' do
+    textures = Console.draw.instance_variable_get :@textures
+    reset
+    Console.draw.glow_line 10, 10, 110, 10, :accent, width: 12, alpha: 140,
+                            core: 2
+    sprites = emitted_sprites
+    assert_equal 2, sprites.size, 'one halo sprite and one core sprite'
+    halo = sprites[0]
+    core = sprites[1]
+    assert halo[:path].to_s.include?('console_beam_'),
+           "expected a falloff texture, got #{halo[:path].inspect}"
+    assert_equal 100, halo[:w], 'the halo spans the segment'
+    assert_equal 12, halo[:h], 'and is width: tall'
+    assert_equal 0.0, halo[:angle], 'a horizontal beam is not rotated'
+    assert_equal 0.5, halo[:angle_anchor_x]
+    assert_equal 0.5, halo[:angle_anchor_y]
+    assert_equal 140, halo[:a], 'alpha: is the peak tint'
+    assert_equal 60, halo[:x] + (halo[:w] / 2.0), 'centred on the segment'
+    assert_equal 10, halo[:y] + (halo[:h] / 2.0)
+    assert_equal 2, core[:h]
+    assert_equal 255, core[:r]
+    assert_equal 255, core[:g]
+    assert_equal 255, core[:b], 'the core is white by default'
+    assert_equal 0.0, core[:angle]
+    path = halo[:path]
+    grown = textures.size
+    reset
+    Console.draw.glow_line 0, 0, 100, 100, :accent, width: 10, alpha: 60
+    angled = emitted_sprites[0]
+    assert_equal 45.0, angled[:angle].round(1), 'a diagonal beam is rotated'
+    assert_equal path, angled[:path], 'and reuses the falloff texture'
+    assert_equal grown, textures.size,
+                 'a pulsing beam allocates no texture'
+    reset
+    assert_nil Console.draw.glow_line(10, 10, 10, 10),
+               'a zero-length glow draws nothing'
+    assert_equal 0, emitted_primitives.size
+  end
+
+  test 'glow_circle draws a radial sprite sized by r: and nothing at r 0' do
+    reset
+    box = Console.draw.glow_circle x: 200, y: 120, r: 60, color: :accent,
+                                   alpha: 160
+    prim = emitted_sprites.last
+    assert_equal 140, box[:x]
+    assert_equal 60, box[:y]
+    assert_equal 120, box[:w]
+    assert_equal 120, box[:h]
+    assert prim[:path].to_s.include?('console_radial_')
+    assert_equal 160, prim[:a]
+    reset
+    Console.draw.glow_circle x: 0, y: 0, r: 0
+    assert_equal 0, emitted_primitives.size
+  end
+
+  test 'burst particles are round discs, not axis-aligned squares' do
+    Console.particles.clear
+    reset
+    Console.particles.burst x: 100, y: 100, count: 6, size: 6
+    Console.particles.draw Console.draw
+    sprites = emitted_sprites
+    assert_equal 6, sprites.size
+    sprites.each do |s|
+      assert s[:path].to_s.include?('console_disc_'),
+             "expected a disc, got #{s[:path].inspect}"
+      assert_equal s[:w], s[:h], 'a particle is as wide as it is tall'
+    end
+    Console.particles.clear
+  end
+
+  # --- buttons ----------------------------------------------------------
+
+  test 'a primary button is filled with the accent and reads as the main action' do
+    with_ui_input do
+      Console.ui.reset_motion
+      Console.input.pointer[:x] = 900
+      Console.input.pointer[:y] = 900
+      Console.input.pointer[:pressed] = false
+      Console.input.pointer[:down] = false
+
+      reset
+      Console.ui.button x: 0, y: 0, w: 120, h: 44, text: 'GO',
+                        id: 'def_sec', shadow: false
+      secondary = skin_color(skin_prim)
+      reset
+      Console.ui.button x: 0, y: 0, w: 120, h: 44, text: 'GO',
+                        id: 'def_pri', shadow: false, primary: true
+      primary = skin_color(skin_prim)
+      accent = Console::Palette.to_hash Console::Style.get(:accent)
+      assert_equal accent[:r], primary[:r]
+      assert_equal accent[:g], primary[:g]
+      assert_equal accent[:b], primary[:b]
+      refute_equal secondary[:r], primary[:r],
+                   'the primary fill differs from the secondary one'
+      cap = emitted_labels.find { |l| l[:text] == 'GO' }
+      assert_equal Console::Palette.to_hash(:dark)[:r], cap[:r],
+                   'primary ink stays dark on the accent fill'
+      glow = emitted_sprites.find do |s|
+        s[:path].to_s.include?('console_radial_')
+      end
+      assert_not_nil glow, 'a primary button glows behind its plate'
+
+      # Hovered, the secondary grows a left accent bar; the primary does not.
+      Console.input.pointer[:x] = 60
+      Console.input.pointer[:y] = 20
+      reset
+      Console.ui.button x: 0, y: 0, w: 120, h: 44, text: 'GO',
+                        id: 'def_sec_h', shadow: false
+      bars = emitted_sprites.select { |s| s[:primitive_marker] == :solid }
+      assert bars.size >= 1, 'a hovered secondary button shows its accent bar'
+      reset
+      Console.ui.button x: 0, y: 0, w: 120, h: 44, text: 'GO',
+                        id: 'def_pri_h', shadow: false, primary: true
+      bars = emitted_sprites.select { |s| s[:primitive_marker] == :solid }
+      assert_equal 0, bars.size, 'a primary button carries no accent bar'
+      Console.input.pointer[:x] = 900
+      Console.input.pointer[:y] = 900
+
+      reset
+      Console.ui.button x: 0, y: 0, w: 120, h: 44, text: 'GO',
+                        id: 'def_pri2', shadow: false, primary: :accent2
+      assert_equal Console::Palette.to_hash(:accent2)[:r],
+                   skin_color(skin_prim)[:r],
+                   'primary: takes a colour'
+    end
+    Console.ui.reset_motion
+  end
+
+  test 'buttons play hover, press and confirm sounds on state edges' do
+    saved_audio = Console.instance_variable_get :@audio
+    rec = SoundRecorder.new
+    Console.instance_variable_set :@audio, rec
+    begin
+      with_ui_input do
+        Console.ui.reset_motion
+        Console.input.pointer[:x] = 900
+        Console.input.pointer[:y] = 900
+        Console.input.pointer[:pressed] = false
+        Console.input.pointer[:down] = false
+        Console.ui.button x: 0, y: 0, w: 100, h: 40, text: 'GO', id: 'snd'
+        assert_equal 0, rec.played.size,
+                     'a widget is silent on its first frame'
+
+        Console.input.pointer[:x] = 50
+        Console.input.pointer[:y] = 20
+        Console.ui.button x: 0, y: 0, w: 100, h: 40, text: 'GO', id: 'snd'
+        assert_equal [:ui_hover], rec.played, 'hover plays on the edge'
+
+        Console.ui.button x: 0, y: 0, w: 100, h: 40, text: 'GO', id: 'snd'
+        assert_equal [:ui_hover], rec.played, 'a held hover does not repeat'
+
+        Console.input.pointer[:down] = true
+        Console.ui.button x: 0, y: 0, w: 100, h: 40, text: 'GO', id: 'snd'
+        assert_equal %i[ui_hover ui_press], rec.played,
+                     'press plays when the pointer goes down'
+
+        Console.ui.button x: 0, y: 0, w: 100, h: 40, text: 'GO', id: 'snd'
+        assert_equal %i[ui_hover ui_press], rec.played,
+                     'a held press does not repeat'
+
+        Console.input.pointer[:pressed] = true
+        Console.ui.button x: 0, y: 0, w: 100, h: 40, text: 'GO', id: 'snd'
+        assert_equal %i[ui_hover ui_press ui_confirm], rec.played,
+                     'a click confirms'
+        Console.input.pointer[:pressed] = false
+        Console.input.pointer[:down] = false
+
+        Console.ui.reset_motion
+        Console.ui.button x: 0, y: 0, w: 100, h: 40, text: 'GO',
+                          id: 'snd_off', sound: false
+        Console.ui.button x: 0, y: 0, w: 100, h: 40, text: 'GO',
+                          id: 'snd_off', sound: false
+        assert_equal 3, rec.played.size, 'sound: false plays nothing'
+
+        Console::Style.with(ui_sounds: false) do
+          Console.ui.reset_motion
+          Console.ui.button x: 0, y: 0, w: 100, h: 40, text: 'GO',
+                            id: 'snd_tok'
+          Console.ui.button x: 0, y: 0, w: 100, h: 40, text: 'GO',
+                            id: 'snd_tok'
+          assert_equal 3, rec.played.size,
+                       'the Style token silences the interface sounds'
+        end
+      end
+    ensure
+      Console.instance_variable_set :@audio, saved_audio
+      Console.ui.reset_motion
+    end
+  end
+
+  # --- backdrop ---------------------------------------------------------
+
+  test 'a cart with no backdrop code gets a gradient, glows and specks' do
+    saved_backdrop = Console.backdrop
+    saved_bg = $args.outputs.background_color
+    begin
+      Console.backdrop = true
+      reset
+      Console.paint_backdrop
+      solids = emitted_primitives.select { |p| p[:primitive_marker] == :solid }
+      radials = emitted_sprites.select do |s|
+        s[:path].to_s.include?('console_radial_')
+      end
+      discs = emitted_sprites.select do |s|
+        s[:path].to_s.include?('console_disc_')
+      end
+      assert solids.size >= 16,
+             "the backdrop is a banded gradient, got #{solids.size} bands"
+      assert radials.size >= 2, 'the backdrop carries soft glows'
+      assert discs.size >= 20, 'the backdrop scatters specks'
+      assert solids.first[:r] < solids.last[:r],
+             'the gradient runs up from the dark backdrop colour'
+      assert_equal $args.grid.w, solids.first[:w]
+
+      reset
+      Console.backdrop = false
+      Console.paint_backdrop
+      assert_equal 0, emitted_primitives.size,
+                   'backdrop false leaves the screen to the cart'
+
+      Console.draw_background :good
+      assert_equal false, Console.backdrop,
+                   'background() hands the backdrop to the cart'
+      reset
+      Console.paint_backdrop
+      assert_equal 0, emitted_primitives.size
+    ensure
+      Console.backdrop = saved_backdrop
+      $args.outputs.background_color = saved_bg
     end
   end
 end

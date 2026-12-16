@@ -468,8 +468,9 @@ module Console
     end
 
     # A line of arbitrary thickness (offset copies along the normal).
-    def line(x1, y1, x2, y2, color = :white, thickness = 1)
-      c = Palette.to_hash color
+    # `alpha` is optional; it is what glow_line builds a halo out of.
+    def line(x1, y1, x2, y2, color = :white, thickness = 1, alpha = nil)
+      c = Palette.to_hash color, alpha
       thickness = 1 if thickness < 1
       # A line carries its coordinates directly instead of going through
       # resolve, so project the endpoints explicitly. A zero-size rect
@@ -477,24 +478,85 @@ module Console
       # other primitive, so a line inside camera.apply stays glued to the world.
       a = transform({ x: x1, y: y1, w: 0, h: 0 })
       b = transform({ x: x2, y: y2, w: 0, h: 0 })
-      x1 = a[:x]
-      y1 = a[:y]
-      x2 = b[:x]
-      y2 = b[:y]
-      dx = x2 - x1
-      dy = y2 - y1
+      dx = b[:x] - a[:x]
+      dy = b[:y] - a[:y]
       len = Math.sqrt((dx * dx) + (dy * dy))
       if len == 0.0
-        return emit({ x: x1, y: y1, x2: x2, y2: y2 }.merge(c), :line)
+        return emit({ x: a[:x], y: a[:y], x2: b[:x], y2: b[:y] }.merge(c), :line)
       end
       nx = -dy / len
       ny = dx / len
       thickness.times do |i|
         off = i - ((thickness - 1) / 2.0)
-        emit({ x: x1 + (nx * off), y: y1 + (ny * off),
-               x2: x2 + (nx * off), y2: y2 + (ny * off) }.merge(c), :line)
+        emit_line_at a, b, nx, ny, off, c
       end
       nil
+    end
+
+    # A soft line: a translucent halo that falls off from the centre line,
+    # with a bright core on top. A beam, a tracer or a laser is drawn with
+    # this rather than with a stack of draw.line calls, because a plain line
+    # has no alpha of its own and a hand-stacked halo drifts out of step.
+    #
+    #   draw.glow_line x1, y1, x2, y2
+    #   draw.glow_line x1, y1, x2, y2, :accent2, width: 22, alpha: 150
+    #
+    # width: is the halo width in pixels, alpha: its peak opacity, core: the
+    # thickness of the bright centre line (0 for none) and core_color: what
+    # that centre line is drawn in.
+    def glow_line(x1, y1, x2, y2, color = :accent, options = {})
+      width = (options[:width] || 14).to_f
+      width = 1.0 if width < 1.0
+      peak = (options[:alpha] || 120).to_i
+      core = (options[:core] || 2).to_f
+      core_color = options[:core_color] || :white
+      a = transform({ x: x1, y: y1, w: 0, h: 0 })
+      b = transform({ x: x2, y: y2, w: 0, h: 0 })
+      dx = b[:x] - a[:x]
+      dy = b[:y] - a[:y]
+      len = Math.sqrt((dx * dx) + (dy * dy))
+      return nil if len == 0.0
+      # One rotated sprite over a cached falloff texture, not a stack of
+      # 1px lines: DragonRuby rasterises a thin rotated line in stair-steps,
+      # and a halo stacked out of them reads as a ribbed cable instead of a
+      # glow. The core is a rotated quad for the same reason.
+      zoom = @camera && @camera.active? ? @camera.zoom : 1.0
+      width *= zoom
+      core *= zoom
+      ang = Math.atan2(dy, dx) * 180.0 / Math::PI
+      cx = (a[:x] + b[:x]) / 2.0
+      cy = (a[:y] + b[:y]) / 2.0
+      halo = { x: cx - (len / 2.0), y: cy - (width / 2.0), w: len, h: width,
+               path: beam_texture(color), angle: ang,
+               angle_anchor_x: 0.5, angle_anchor_y: 0.5,
+               scale_quality_enum: 1 }
+      halo[:a] = peak if peak < 255
+      emit(halo, :sprite)
+      if core > 0.0
+        cc = Palette.to_hash core_color, options[:core_alpha]
+        cc[:a] = 255 if cc[:a].nil?
+        emit({ x: cx - (len / 2.0), y: cy - (core / 2.0), w: len, h: core,
+               path: solid_texture, angle: ang,
+               angle_anchor_x: 0.5, angle_anchor_y: 0.5,
+               scale_quality_enum: 1 }.merge(cc), :sprite)
+      end
+      nil
+    end
+
+    # A soft round glow: a radial gradient that fades to transparent, sized
+    # by `r:`. Cheap to animate -- the texture is cached by its shape, so a
+    # pulsing alpha: allocates nothing.
+    #
+    #   draw.glow_circle x: 200, y: 120, r: 60, color: :accent, alpha: 160
+    def glow_circle(spec = {})
+      radius = (spec[:r] || spec[:radius] || 0).to_f
+      return { x: 0, y: 0, w: 0, h: 0 } if radius <= 0
+      cx = spec[:cx] || spec[:x] || 0.0
+      cy = spec[:cy] || spec[:y] || 0.0
+      box = transform({ x: cx - radius, y: cy - radius,
+                        w: radius * 2.0, h: radius * 2.0 })
+      emit_radial box, (spec[:color] || :accent), nil, spec[:alpha]
+      box
     end
 
     # A filled triangle, for any diagonal shape.
@@ -526,7 +588,7 @@ module Console
     # A filled polygon with an anti-aliased edge.
     #
     #   draw.polygon [[0, 0], [40, 0], [20, 30]], :accent
-    #   draw.polygon star_points, :pp_gold, 200
+    #   draw.polygon star_points, :accent2, 200
     #
     # The points are [x, y] pairs in screen coordinates (camera transforms
     # apply) and describe any closed region: convex, concave or self-crossing
@@ -702,6 +764,10 @@ module Console
     #                        :accent, nil)
     #   draw.radial_gradient({ x: 40, y: 40, w: 160, h: 160 },
     #                        :white, :panel_d)
+    #
+    # The texture is keyed by its colours and falloff shape, never by alpha:
+    # `alpha:` is a tint on the sprite. That is what makes a pulsing glow
+    # free -- one texture, however many alphas it is drawn at.
     def radial_gradient(spec = {}, from = :white, to = nil)
       from = spec[:from] if spec.key?(:from)
       to = spec[:to] if spec.key?(:to)
@@ -711,11 +777,7 @@ module Console
       from = :white if from.nil?
       r = resolve(spec)
       return r if r[:w] <= 0 || r[:h] <= 0
-      tex = radial_texture(from, to, spec[:alpha])
-      prim = { x: r[:x], y: r[:y], w: r[:w], h: r[:h],
-               path: tex, scale_quality_enum: 1 }
-      emit(prim, :sprite)
-      r
+      emit_radial r, from, to, spec[:alpha]
     end
 
     # A vertical gradient, drawn as a stack of bands.
@@ -818,6 +880,39 @@ module Console
       { x: start, y: base, w: width, h: height }
     end
 
+    # --- backdrop --------------------------------------------------------
+
+    # The console's default backdrop: a vertical gradient, one or two soft
+    # radial glows and a scatter of twinkling specks. Console.tick draws it
+    # before a cart's own draw calls, so a cart with no backdrop code of its
+    # own still gets a background that is not a flat colour.
+    #
+    #   draw.backdrop                              # the default look
+    #   draw.backdrop specks: 0, glows: []         # the gradient alone
+    #   draw.backdrop from: :panel_d, to: :dark    # the other way up
+    #
+    # The glows breathe slowly. That is free: the radial texture is cached by
+    # its shape, so a changing alpha allocates nothing.
+    def backdrop(spec = {})
+      grid = @args.grid
+      w = grid.w
+      h = grid.h
+      vgradient({ x: 0, y: 0, w: w, h: h },
+                 spec[:from] || :dark, spec[:to] || :panel_d, 24)
+      glows = spec.key?(:glows) ? spec[:glows] : default_backdrop_glows
+      pulse = 0.82 + (0.18 * Math.sin(Kernel.tick_count * 0.03))
+      glows.each do |g|
+        size = g[:r] * w * 2.0
+        emit_radial({ x: (g[:x] * w) - (size / 2.0),
+                      y: (g[:y] * h) - (size / 2.0),
+                      w: size, h: size },
+                    g[:color], nil, (g[:alpha] * pulse).to_i)
+      end
+      count = spec.key?(:specks) ? spec[:specks].to_i : 36
+      draw_backdrop_specks count if count > 0
+      { x: 0, y: 0, w: w, h: h }
+    end
+
     # --- composites ------------------------------------------------------
 
     # A horizontal progress bar occupying `r`. Returns the fill width.
@@ -870,6 +965,12 @@ module Console
 
     def measure(str, size_enum = nil, size_px = nil, font = nil)
       return measure_text(str, size_enum) if size_enum.is_a?(Hash)
+      # No size and no face named: measure what draw.text would draw for the
+      # same string, which is body text in the regular face. A plate measured
+      # at the engine default size would not contain the label it is for.
+      if size_enum.nil? && size_px.nil? && font.nil?
+        return measure_text(str, {})
+      end
       measure_raw(str, size_enum, size_px, font)
     end
 
@@ -1041,9 +1142,15 @@ module Console
     def text_metrics(str, spec)
       scale = (spec[:scale] || 1.0).to_f
       role = spec[:role]
-      ramp = role ? Style.type(role) : nil
       size_enum = spec[:size_enum]
       size_px = spec[:size_px]
+      ramp = role ? Style.type(role) : nil
+      # Text that names neither a role nor a size is body text. Falling
+      # through to DragonRuby's own default size is the one mistake a cart
+      # makes by accident, and CART_STYLE.md bans what it produces.
+      if ramp.nil? && size_px.nil? && size_enum.nil?
+        ramp = Style.type(:body)
+      end
       if size_px.nil? && size_enum.nil? && ramp
         size_px = ramp[:px]
       end
@@ -1064,9 +1171,35 @@ module Console
                      0.0
                    end
       track = base_track * scale
-      font = spec[:font] || Style.get(:font)
+      font = resolve_font spec, ramp
       { size_enum: size_enum, size_px: size_px, font: font,
         track: track, scale: scale, role: role }
+    end
+
+    # Which face a piece of text is drawn in. In order: an explicit path;
+    # one of the console's font tokens by name (:mono, :bold, :regular,
+    # :cjk); `mono: true` for the numbers face; and otherwise the weight the
+    # role asks for -- display, title and heading are bold, everything else
+    # is regular.
+    def resolve_font(spec, ramp)
+      explicit = spec[:font]
+      return explicit if explicit.is_a?(String)
+      return font_token(explicit) if explicit.is_a?(Symbol)
+      return font_token(:mono) if spec[:mono]
+      weight = spec[:weight] || (ramp && ramp[:weight])
+      Style.font_for weight
+    end
+
+    def font_token(name)
+      case name.to_sym
+      when :mono then Style.get(:font_mono)
+      when :bold then Style.get(:font_bold)
+      when :cjk then Style.get(:font_cjk)
+      when :regular then Style.get(:font)
+      else
+        Console.warn "unknown font token #{name} (have: mono, bold, regular, cjk)" if Console.respond_to?(:warn)
+        Style.get(:font)
+      end
     end
 
     def measure_raw(str, size_enum = nil, size_px = nil, font = nil)
@@ -1350,6 +1483,41 @@ module Console
       prim
     end
 
+    # --- backdrop helpers ------------------------------------------------
+
+    # Where the default glows sit, as fractions of the screen. Two is enough
+    # to stop a gradient reading as a flat wash: one warm corner, one cool.
+    def default_backdrop_glows
+      [{ x: 0.16, y: 0.88, r: 0.34, color: :accent, alpha: 54 },
+       { x: 0.88, y: 0.10, r: 0.30, color: :accent2, alpha: 36 }]
+    end
+
+    # A fixed scatter of twinkling specks. The positions come from the index,
+    # not from rand, so the same frame is the same picture on every run and a
+    # capture can be compared against the last one.
+    def draw_backdrop_specks(count)
+      grid = @args.grid
+      t = Kernel.tick_count
+      i = 0
+      while i < count
+        sx = speck_value i, 3
+        sy = speck_value i, 7
+        phase = speck_value(i, 11) * 6.2832
+        size = 1.0 + (speck_value(i, 13) * 1.6)
+        twinkle = 0.5 + (0.5 * Math.sin((t * 0.045) + phase))
+        circle x: sx * grid.w, y: sy * grid.h, r: size,
+               color: :text, alpha: (18 + (66 * twinkle)).to_i
+        i += 1
+      end
+      nil
+    end
+
+    # A repeatable pseudo-random 0.0..1.0 from an index and a salt.
+    def speck_value(i, salt)
+      v = Math.sin(((i + 1) * 12.9898) + (salt * 78.233)) * 43758.5453
+      v - v.floor
+    end
+
     # --- runtime textures ------------------------------------------------
 
     # Rasterise a closed polygon into a white coverage texture using
@@ -1518,7 +1686,71 @@ module Console
       @textures[key] = name
     end
 
-    def radial_texture(from, to, mult_alpha)
+    # The alpha a radial gradient's centre is drawn at, before the sprite's
+    # own alpha tint is applied.
+    def radial_peak(color)
+      h = Palette.to_hash color
+      h[:a].nil? ? 255 : h[:a].to_i
+    end
+
+    # Emit an already-resolved rect as a radial gradient sprite. The texture
+    # carries the colours and the SHAPE of the falloff (centre at full
+    # strength, edge at ta/fa of it); the caller's alpha is a tint on the
+    # sprite. Keeping alpha out of the texture is what lets a pulsing glow
+    # reuse one 64x64 texture instead of building a new one per alpha.
+    def emit_radial(r, from, to, alpha = nil)
+      tex = radial_texture from, to
+      peak = radial_peak from
+      mult = alpha.nil? ? 1.0 : (alpha.to_f / 255.0)
+      a = (peak * mult).to_i
+      a = 255 if a > 255
+      prim = { x: r[:x], y: r[:y], w: r[:w], h: r[:h],
+               path: tex, scale_quality_enum: 1 }
+      prim[:a] = a if a < 255
+      emit(prim, :sprite)
+      r
+    end
+
+    # One line primitive, offset `off` pixels along the normal of a segment
+    # whose endpoints are already through the camera.
+    def emit_line_at(a, b, nx, ny, off, color)
+      emit({ x: a[:x] + (nx * off), y: a[:y] + (ny * off),
+             x2: b[:x] + (nx * off), y2: b[:y] + (ny * off) }.merge(color),
+           :line)
+    end
+
+    # The falloff across a glow_line's halo: full strength on the centre row,
+    # zero at both edges, flat along its length. Keyed by colour alone, so a
+    # beam that pulses its alpha: draws the same texture every frame.
+    def beam_texture(color)
+      c = Palette.to_hash color
+      key = "beam_#{c[:r]},#{c[:g]},#{c[:b]}"
+      cached = @textures[key]
+      return cached if cached
+      w = 4
+      h = 64
+      name = self.class.next_texture_name('beam')
+      pa = @args.pixel_array(name)
+      pa.width = w
+      pa.height = h
+      h.times do |py|
+        t = (((py + 0.5) / h.to_f) - 0.5) * 2.0
+        f = 1.0 - (t * t)
+        f = f * f
+        a = (255.0 * f).to_i
+        a = 0 if a < 0
+        a = 255 if a > 255
+        w.times do |px|
+          pa.pixels[(py * w) + px] = Sprites.rgba([c[:r], c[:g], c[:b]], a)
+        end
+      end
+      @textures[key] = name
+    end
+
+    # The radial falloff texture. Keyed by the two colours and by the RATIO
+    # of the edge alpha to the centre alpha -- never by the alpha itself, so
+    # an animated glow does not allocate a texture per frame.
+    def radial_texture(from, to)
       cf = Palette.to_hash(from)
       transparent = to.nil? || to == :transparent
       ct = if transparent
@@ -1528,12 +1760,10 @@ module Console
            end
       fa = cf[:a].nil? ? 255 : cf[:a].to_i
       ta = ct[:a].nil? ? (transparent ? 0 : 255) : ct[:a].to_i
-      if mult_alpha
-        ma = mult_alpha.to_f / 255.0
-        fa = (fa * ma).to_i
-        ta = (ta * ma).to_i
-      end
-      key = "radial_#{cf[:r]},#{cf[:g]},#{cf[:b]},#{fa}_#{ct[:r]},#{ct[:g]},#{ct[:b]},#{ta}"
+      ratio = fa > 0 ? (ta.to_f / fa) : 0.0
+      ratio = 1.0 if ratio > 1.0
+      q = (ratio * 64).round
+      key = "radial_#{cf[:r]},#{cf[:g]},#{cf[:b]}_#{ct[:r]},#{ct[:g]},#{ct[:b]}_#{q}"
       cached = @textures[key]
       return cached if cached
       size = 64
@@ -1541,6 +1771,7 @@ module Console
       pa = @args.pixel_array(name)
       pa.width = size
       pa.height = size
+      edge_a = (q / 64.0) * 255.0
       size.times do |py|
         size.times do |px|
           dx = ((px + 0.5) / size.to_f) - 0.5
@@ -1550,7 +1781,7 @@ module Console
           r = (cf[:r] + ((ct[:r] - cf[:r]) * t)).to_i
           g = (cf[:g] + ((ct[:g] - cf[:g]) * t)).to_i
           b = (cf[:b] + ((ct[:b] - cf[:b]) * t)).to_i
-          a = (fa + ((ta - fa) * t)).to_i
+          a = (255.0 + ((edge_a - 255.0) * t)).to_i
           pa.pixels[(py * size) + px] = Sprites.rgba([r, g, b], a)
         end
       end

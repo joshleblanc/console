@@ -35,11 +35,13 @@ module Console
     attr_reader :args, :draw, :input, :ui, :entities, :anim, :audio
     attr_reader :camera, :tweens, :particles, :scenes, :cart, :cart_name
     attr_accessor :show_hud, :ui_store, :screen, :warnings, :test_mode
+    attr_accessor :backdrop
     attr_accessor :quit_after
     attr_reader :booted_at
   end
 
   @show_hud = false
+  @backdrop = true
   @ui_store = {}
   @screen = { w: 1280, h: 720 }
   @warnings = []
@@ -75,6 +77,7 @@ module Console
     @screen = { w: args.grid.w, h: args.grid.h }
     @ui_store = {}
     @warnings = []
+    @backdrop = true
 
     @entities = EntityStore.new
     @tweens = TweenHost.new
@@ -187,7 +190,7 @@ module Console
     end
 
     # 4. gameplay + scene draw
-    draw_background
+    paint_backdrop
     if cart_uses_scenes?
       scenes.run true
     else
@@ -211,7 +214,22 @@ module Console
     handle_quit(tick_count)
   end
 
+  # The frame's base colour, plus the console's own backdrop: a gradient,
+  # two soft glows and a scatter of specks, drawn before anything the cart
+  # draws. A cart with no backdrop code of its own therefore never gets a
+  # flat single-colour screen.
+  def self.paint_backdrop
+    args.outputs.background_color = Palette.to_a(:dark)
+    return nil unless @backdrop
+    @draw.backdrop
+    nil
+  end
+
+  # The cart-facing background. Calling it means the cart is painting its
+  # own backdrop, so the console stops drawing one behind it; `backdrop true`
+  # turns the console's back on.
   def self.draw_background(color = :dark)
+    @backdrop = false
     args.outputs.background_color = Palette.to_a(color)
   end
 
@@ -773,8 +791,15 @@ module Console
     end
 
     # The screen background colour. Call once per frame if it changes.
+    # Calling this hands the backdrop to the cart: the console stops drawing
+    # its own gradient and glows behind it.
     def background(color = :dark)
       Console.draw_background color
+    end
+
+    # Turn the console's default backdrop off or on.
+    def backdrop(enabled = true)
+      Console.backdrop = enabled
     end
 
     # --- layout ----------------------------------------------------------

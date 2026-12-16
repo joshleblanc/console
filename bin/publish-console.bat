@@ -155,7 +155,8 @@ powershell -NoProfile -Command ^
   "Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem;" ^
   "$root = (Get-Location).Path;" ^
   "$paths = @('app/main.rb','app/console','bin','sprites','metadata'," ^
-  "  'errors/readme.txt','carts/.keep','samples','font.ttf','tiny.ttf'," ^
+  "  'errors/readme.txt','carts/.keep','samples','font.ttf','font-bold.ttf'," ^
+  "  'font-migu.ttf','tiny.ttf','OFL-roboto.txt','IPA-migu.txt'," ^
   "  'README.md','.gitignore','.gitattributes');" ^
   "$junk = @('.DS_Store','__MACOSX','last.txt','dragonstation.json');" ^
   "$z = [IO.Compression.ZipFile]::Open('!ARCHIVE!', 'Create');" ^

@@ -512,7 +512,12 @@ console/
 ├── errors/                  the last crash's output, and what to do about it
 ├── metadata/game_metadata.txt
 ├── CART_STYLE.md            the visual rules a cart has to pass
-├── font.ttf                 the proportional face (tiny.ttf is the mono one)
+├── font.ttf                 Roboto Regular: the default face (SIL OFL 1.1)
+├── font-bold.ttf            Roboto Bold: display, title and heading roles
+├── font-migu.ttf            Migu 1M: opt-in face for CJK carts (IPA licence)
+├── tiny.ttf                 the mono face, for columns of numbers
+├── OFL-roboto.txt           the Roboto licence text
+├── IPA-migu.txt             the Migu 1M licence text
 └── README.md
 ```
 
@@ -731,6 +736,9 @@ draw.circle x: 200, y: 120, r: 24, color: :accent
 draw.ellipse x: 200, y: 120, rx: 40, ry: 18, color: :warn, alpha: 180
 draw.ring   x: 200, y: 120, r: 48, thickness: 3, color: :accent
 draw.radial_gradient { x: 40, y: 40, w: 160, h: 160 }, :accent, nil
+draw.glow_line 0, 0, 200, 120, :accent, width: 14, alpha: 120
+draw.glow_circle x: 200, y: 120, r: 60, color: :accent, alpha: 160
+draw.backdrop                       # the console's own gradient, glows, specks
 draw.vgradient { x: 0, y: 0, w: 200, h: 100 }, :panel, :panel_d
 draw.hgradient { x: 0, y: 0, w: 200, h: 100 }, :black, :panel
 ```
@@ -750,7 +758,7 @@ anti-aliased edge:
 
 ```ruby
 draw.polygon [[x0, y0], [x1, y1], [x2, y2]], :accent
-draw.polygon star_points, :pp_gold, 200
+draw.polygon star_points, :accent2, 200
 ```
 
 The points are `[x, y]` pairs in screen coordinates (camera transform
@@ -768,6 +776,24 @@ outer radius and `thickness:` (alias `t:`, default 2px) is the band width,
 centred on `x:`/`y:` or `cx:`/`cy:`. `draw.radial_gradient` draws a
 radial falloff with no asset file -- pass a `to` colour, or `nil`/`:transparent`
 to fade alpha to zero. `vgradient` and `hgradient` remain band stacks.
+
+**Glow.** `draw.glow_line` draws a translucent halo that falls off from the
+centre line, with a bright core on top (`width:` halo, `alpha:` its peak,
+`core:`/`core_color:` the centre line), so a beam or a tracer is one call
+instead of a hand-stacked pile of `draw.line`s -- a plain line has no alpha of
+its own. `draw.glow_circle` draws a radial falloff sized by `r:`. Both are
+cheap to animate: each falloff is a runtime-generated texture cached by its
+colours and **shape**, and `alpha:` is a tint on the sprite, so a pulsing glow
+allocates nothing.
+
+**The console's own backdrop.** `Console.tick` paints a backdrop before
+anything a cart draws: a vertical gradient from `:dark` up to `:panel_d`, two
+soft radial glows that breathe slowly, and a scatter of twinkling specks whose
+positions come from an index rather than `rand`, so two captures of the same
+frame are the same picture. A cart with no backdrop code therefore never gets
+a flat single-colour screen. Calling `background` (or
+`Console.draw_background`) means the cart is painting its own, so the console
+stops; `backdrop false` / `backdrop true` turns it off and on explicitly.
 
 **Rounded panels.** A rounded `draw.panel` is one call and a cached 9-slice
 surface (at most nine sprites): fill, border and top highlight are baked in,
@@ -853,24 +879,42 @@ draw.text 'hull',   x: 40,  top: 28, role: :caption, color: :muted
 ui.label   text: 'Wave 3', x: 40, top: 28, role: :title
 ```
 
-| role | px | tracking | use |
-|---|---|---|---|
-| `:display` | 64 | 2 | title screens, a score that *is* the screen |
-| `:title` | 40 | 1 | screen and dialog headings |
-| `:heading` | 28 | 1 | panel titles, section breaks |
-| `:body` | 20 | 0 | the default: anything a player reads |
-| `:small` | 17 | 0 | secondary readouts, table cells |
-| `:caption` | 14 | 2 | tracked capitals, labelling a value |
+| role | px | tracking | weight | use |
+|---|---|---|---|---|
+| `:display` | 104 | 3 | bold | title screens, a score that *is* the screen |
+| `:title` | 64 | 1 | bold | screen and dialog headings |
+| `:heading` | 42 | 1 | bold | panel titles, section breaks |
+| `:body` | 26 | 0 | regular | the default: anything a player reads |
+| `:small` | 21 | 0 | regular | secondary readouts, table cells |
+| `:caption` | 17 | 2 | regular | tracked capitals, labelling a value |
 
-`role:` supplies `size_px:` and letter spacing; an explicit `size_px:`,
-`size_enum:` or `track:` still wins over it. Text defaults to `font.ttf`, the
-proportional face that ships with the console; `Style.get(:font_mono)` is
-`tiny.ttf`, for columns of numbers.
+At 1280x720 that is body text at **2.03%** of the screen width and a wordmark
+at **8.13%** -- the sizes a desktop game is read at, rather than the 1.56% /
+5.0% the console used to ship.
 
-> `font.ttf` is the face DragonRuby already uses when a label names no font, so
-> naming it changes no pixels. What changes a screen's look is the **ramp** --
-> sizes and hierarchy a cart previously had to invent per call -- and the
-> surfaces below.
+`role:` supplies `size_px:`, letter spacing and the **weight**; an explicit
+`size_px:`, `size_enum:` or `track:` still wins over it. The console ships a
+proportional pair -- Roboto Regular (`font.ttf`) and Roboto Bold
+(`font-bold.ttf`) -- and the role picks the face: `:display`, `:title` and
+`:heading` are bold, everything else is regular. Text that names neither a
+role nor a size is body text, so a cart cannot fall through to DragonRuby's
+default face by accident.
+
+A face is named by token (`font: :regular`, `:bold`, `:mono`, `:cjk`), by
+`mono: true`, or by path:
+
+```ruby
+draw.text '0:00.00', x: 40, top: 28, role: :small, mono: true
+draw.text 'スコア',  x: 40, top: 60, role: :heading, font: :cjk
+Style.set :font_cjk, 'mygame/fonts/NotoSansJP.ttf'    # or ship your own
+```
+
+`Style.get(:font_mono)` is `tiny.ttf`, for columns of numbers.
+`Style.get(:font_cjk)` is Migu 1M (`font-migu.ttf`), an **opt-in** face for CJK
+carts: DragonRuby has no font fallback, so a cart that draws Japanese or
+Chinese text has to name a face that has the glyphs. Both licences ship with
+the console: `OFL-roboto.txt` (SIL OFL 1.1) and `IPA-migu.txt` (IPA Font
+License v1.0).
 
 Change one token, several, or the whole look:
 
@@ -900,9 +944,16 @@ draw.panel x: 32, y: 32, w: 384, h: 240,
            elevation: :mid               # 2 / 6 / 12, from :elevation
 ```
 
+The dark surfaces are a real ladder. `:dark` -> `:panel` -> `:panel_hi` ->
+`:border` steps at least 1.6:1 apart (1.69 / 1.76 / 1.78, measured with
+`Console::Palette.contrast`), which is what makes a panel read as sitting on
+the backdrop instead of being a rectangle drawn on it. `:panel_d` is the inset
+tint used *inside* a surface -- a chip, a bar track, a title plate.
+
 Tokens: `surface`, `surface_raised`, `on_surface`, `radius`, `elevation`
 (`{ low: 2, mid: 6, high: 12 }`), `target` (`{ pointer: 40, primary: 52 }`),
-`font`, `font_mono`, `pad`, `row_h`, `row_gap`, and the colour names the
+`font`, `font_bold`, `font_mono`, `font_cjk`, `ui_sounds`, `pad`, `row_h`,
+`row_gap`, and the colour names the
 widgets already used (`panel`, `panel_d`, `panel_hi`, `border`, `edge`,
 `selection`, `accent`, `accent2`, `text`, `muted`, `shadow`).
 
@@ -962,6 +1013,15 @@ The defaults are all overridable:
   clicked — `active_text_color:` wins over `text_color:` in that state, and
   `value_color:`/`sub_color:` override their own elements. `disabled: true`
   mutes all of it.
+- `primary: true` (or `primary: :accent2`) makes a button **the** main
+  action: an accent fill, dark ink in every state, a soft breathing glow
+  behind the plate and no left accent bar. One per screen; the secondary
+  buttons beside it keep the surface fill.
+- Interface sounds are on by default. `ui.button` plays a built-in hover,
+  press and confirm blip on state **edges** -- never on a held state, never on
+  a widget's first frame. Pass `sound: false` on a button, or
+  `Style.set(:ui_sounds, false)`, to silence them. No sound file and no audio
+  call is needed from the cart.
 - Geometry is unchanged: `w:`, `h:`, `pad:`, `title_h:` and the returned
   content `:rect` mean exactly what they did before, so an existing cart
   keeps its layout — only the surface gains the new defaults. The default
@@ -1597,3 +1657,8 @@ they shaped the design:
 
 The console is yours. DragonRuby itself is licensed by DragonRuby LLC; see
 `../eula.txt`.
+
+The bundled fonts keep their own licences, and both texts ship beside them:
+Roboto Regular and Roboto Bold under the SIL Open Font License 1.1
+(`OFL-roboto.txt`), and Migu 1M under the IPA Font License v1.0
+(`IPA-migu.txt`).

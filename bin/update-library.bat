@@ -190,7 +190,7 @@ if errorlevel 1 (
 rem The fonts the library serves alongside itself. Only the ones this version
 rem ships are touched.
 set "FONTS="
-for %%F in (font.ttf tiny.ttf) do (
+for %%F in (font.ttf font-bold.ttf font-migu.ttf tiny.ttf OFL-roboto.txt IPA-migu.txt) do (
   if exist "!WORK!\%%F" (
     move /y "!WORK!\%%F" "%%F" >nul
     set "FONTS=!FONTS! %%F"

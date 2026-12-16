@@ -177,7 +177,7 @@ CART_STYLE.md checklist -- score every PNG above, on every frame:
 
   [ ] 1  art direction: one sentence at the top of the cart file, naming
          subject, light, palette and mood
-  [ ] 2  type: role: only; nothing under 16px except a tracked :caption
+  [ ] 2  type: role: only; nothing under 16px
   [ ] 3  type: at most three roles on one screen; body is :body or larger
   [ ] 4  type: exactly one :display or :title, and it is the subject
   [ ] 5  surfaces: filled, rounded (4-8px), elevated -- never a border-only panel

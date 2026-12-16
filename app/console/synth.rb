@@ -36,7 +36,14 @@ module Console
       explode: { wave: :noise, freq: 1000, to: 60, length: 0.6, volume: 0.6 },
       powerup: { freq: [523, 659, 784, 1047], length: 0.4 },
       gameover: { wave: :triangle, freq: [392, 330, 262, 196], length: 1.0,
-                  volume: 0.6 }
+                  volume: 0.6 },
+      # The console's own interface sounds. ui.button plays these on hover,
+      # press and confirm, so a cart gets a tactile menu without registering
+      # a file or writing a line of audio code.
+      ui_hover: { wave: :sine, freq: 1320, length: 0.035, volume: 0.18 },
+      ui_press: { wave: :triangle, freq: 660, to: 440, length: 0.06,
+                  volume: 0.3 },
+      ui_confirm: { freq: [784, 1175], length: 0.14, volume: 0.28 }
     }
 
     # The mono sample array for a sound. `freq:` is Hz, or a list of notes

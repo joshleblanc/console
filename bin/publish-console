@@ -158,7 +158,7 @@ VERSION="${VERSION#.}"
 # The exclusion list is explicit rather than a rule like "everything but" so
 # that adding a file to the console is a decision -- it does not start shipping
 # to every reader because nobody remembered to exclude it.
-CONTENTS="app/main.rb app/console bin sprites metadata errors/readme.txt carts/.keep samples font.ttf tiny.ttf README.md .gitignore .gitattributes"
+CONTENTS="app/main.rb app/console bin sprites metadata errors/readme.txt carts/.keep samples font.ttf font-bold.ttf font-migu.ttf tiny.ttf OFL-roboto.txt IPA-migu.txt README.md .gitignore .gitattributes"
 
 for required in app/main.rb app/console/version.rb app/console/core.rb bin/run carts/.keep/README.md samples sprites; do
   [ -e "$required" ] ||
@@ -204,8 +204,9 @@ import os, sys, zipfile
 
 root, archive, credentials = sys.argv[1], sys.argv[2], sys.argv[3]
 PATHS = ["app/main.rb", "app/console", "bin", "sprites", "metadata",
-         "errors/readme.txt", "carts/.keep", "samples", "font.ttf", "tiny.ttf",
-         "README.md", ".gitignore", ".gitattributes"]
+         "errors/readme.txt", "carts/.keep", "samples", "font.ttf",
+         "font-bold.ttf", "font-migu.ttf", "tiny.ttf", "OFL-roboto.txt",
+         "IPA-migu.txt", "README.md", ".gitignore", ".gitattributes"]
 JUNK = {".DS_Store", "__MACOSX", "last.txt", credentials}
 
 with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:

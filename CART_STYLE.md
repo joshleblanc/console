@@ -56,6 +56,10 @@ palette. Do not introduce a fourth hue for one element.
 **1.3** Backgrounds are never a single flat colour: a `draw.vgradient`,
 `draw.hgradient`, a `draw.radial_gradient` glow, a texture, or a sky/shape
 layer (`draw.triangle`, `draw.circle`, `draw.ellipse`). Two stops are enough.
+The console already paints a gradient, two glows and a scatter of specks behind
+a cart that draws none, so a cart with no backdrop code passes this rule by
+default. A cart that calls `background` takes the backdrop over, and then owes
+this rule itself.
 
 ---
 
@@ -64,14 +68,17 @@ layer (`draw.triangle`, `draw.circle`, `draw.ellipse`). Two stops are enough.
 Text picks a **role**, never a pixel size. The scale is `Console::Style::TYPE`
 and is sized for 1280x720 at 1.0x:
 
-| role | px | tracking | use |
-|---|---|---|---|
-| `:display` | 64 | 2 | title screens, win/lose, a score that *is* the screen |
-| `:title` | 40 | 1 | screen and dialog headings |
-| `:heading` | 28 | 1 | panel titles, section breaks |
-| `:body` | 20 | 0 | the default: anything a player reads |
-| `:small` | 17 | 0 | secondary readouts, table cells |
-| `:caption` | 14 | 2 | tracked caps furniture, above a value |
+| role | px | tracking | weight | use |
+|---|---|---|---|---|
+| `:display` | 104 | 3 | bold | title screens, win/lose, a score that *is* the screen |
+| `:title` | 64 | 1 | bold | screen and dialog headings |
+| `:heading` | 42 | 1 | bold | panel titles, section breaks |
+| `:body` | 26 | 0 | regular | the default: anything a player reads |
+| `:small` | 21 | 0 | regular | secondary readouts, table cells |
+| `:caption` | 17 | 2 | regular | tracked caps furniture, above a value |
+
+At 1280x720 that is body text at **2.03%** of the screen width and a wordmark
+at **8.13%**.
 
 ```ruby
 draw.text 'PAUSED',  x: 640, y: 400, role: :display, align: :center
@@ -80,8 +87,8 @@ draw.text '84%',     x: 40,  top: 48, role: :heading
 ui.label   text: 'Wave 3', x: 40, top: 28, role: :title
 ```
 
-**2.1** `role:` only. A `size_px:` below **16** is a bug, with exactly one
-exception: `:caption`, which is 14 and is always tracked capitals.
+**2.1** `role:` only. A `size_px:` below **16** is a bug, with no exceptions:
+the smallest role, `:caption`, is 17 and is always tracked capitals.
 **2.2** At most **three** roles on one screen. More than three sizes is a
 hierarchy nobody can read.
 **2.3** Body text is `:body` or larger. `:small` is for secondary data, never
@@ -92,18 +99,23 @@ thing the screen is about.
 `CREDITS`. A lowercase caption is a small body line with the tracking of a
 label.
 **2.6** Numbers compared down a column (scores, timers, damage) use the mono
-face: `font: Style.get(:font_mono)`. Proportional digits do not line up. Keep
+face: `mono: true`, or `font: :mono`. Proportional digits do not line up. Keep
 that face at `:small` or `:caption` -- `tiny.ttf` renders at its own bitmap
-size and does not scale up the way the proportional face does, so a 40px timer
+size and does not scale up the way the proportional face does, so a 64px timer
 in it comes out small.
-**2.7** The proportional face is the default (`font.ttf`). Text that renders in
-DragonRuby's built-in face means the cart passed its own font or drew a raw
-label -- that is banned body text (7.1).
+**2.7** The console ships a proportional pair, Roboto Regular (`font.ttf`) and
+Roboto Bold (`font-bold.ttf`), and the role picks the weight: `:display`,
+`:title` and `:heading` are bold, everything else is regular. Text that renders
+in DragonRuby's built-in face means the cart passed a font that is not one of
+the console's, or drew a raw label -- that is banned body text (7.1).
 
 **2.8** Alignment is `align: :left` / `:center` / `:right` (never manual x
 offsets), which moves only the horizontal anchor and works for `draw.tracked`
 too. Size changes go through `scale:`; use `draw.measure_text` for containment
 checks rather than estimating widths.
+**2.9** A cart that draws CJK text names the CJK face -- `font: :cjk`, or
+`Style.set(:font_cjk, ...)` for a face the cart ships. DragonRuby has no font
+fallback, so glyphs missing from the face are simply missing.
 
 ---
 
@@ -153,6 +165,11 @@ panel's title bar and its content is **16px**.
 least **60%** of the panel's inner area. If it does not, the panel is too big.
 **4.6** Rows are `Style.get(:row_h)` (34px), with `Style.get(:row_gap)` (6px)
 between them, unless the row is an interactive target (6.1).
+**4.7** Surfaces stack on a ladder, never on one grey: `:dark` -> `:panel` ->
+`:panel_hi` -> `:border` steps at least **1.6:1** apart (1.69 / 1.76 / 1.78,
+measured with `Console::Palette.contrast`). `:panel_d` is the inset tint used
+inside a surface -- a chip, a bar track, a title plate -- not a step on the
+ladder.
 
 ---
 
@@ -194,6 +211,13 @@ and no text leaves its container. `draw.text` and `ui.label` return the rect
 they drew -- assert against it while building, do not eyeball it.
 **6.6** A clickable region is the visible region. A row that highlights 384px
 wide is clickable across 384px.
+**6.7** The screen's one main action is `ui.button primary: true`: accent fill,
+dark ink in every state, a breathing glow behind the plate, no accent bar.
+Every other button stays on the surface fill, so the main action cannot be
+mistaken for them.
+**6.8** Buttons already play hover, press and confirm sounds on state edges.
+Do not stack a cart's own click sound on top; pass `sound: false` on a button
+that should be silent.
 
 ---
 
@@ -212,14 +236,14 @@ hard-edged `draw.triangle` calls.
 
 ## 7. Banned
 
-**7.1** Body text in DragonRuby's built-in face (pass `font:` only for the mono
-face on numbers).
+**7.1** Body text in DragonRuby's built-in face. Name a face only to change it:
+`mono: true`, `font: :cjk`, or a font the cart ships.
 **7.2** More than three type sizes on one screen.
 **7.3** A flat single-colour background.
 **7.4** Colour as the only state signal.
 **7.5** Empty rectangles used as cards (border-only, flat, sharp-cornered).
-**7.6** `size_px:` under 16 (except `:caption`), and `size_enum:` anywhere in a
-cart -- the ramp replaces it.
+**7.6** `size_px:` under 16 anywhere, and `size_enum:` anywhere in a cart -- the
+ramp replaces it.
 **7.7** Text that touches or crosses a panel edge.
 
 ---
@@ -231,7 +255,7 @@ cart -- the ramp replaces it.
 ```
 [ ] 1  art direction: one sentence at the top of the cart file, naming subject,
        light, palette and mood
-[ ] 2  type: role: only; nothing under 16px except a tracked :caption
+[ ] 2  type: role: only; nothing under 16px
 [ ] 3  type: at most three roles on one screen; body is :body or larger
 [ ] 4  type: exactly one :display or :title, and it is the subject
 [ ] 5  surfaces: filled, rounded (4-8px), elevated -- never a border-only panel
@@ -255,9 +279,12 @@ Everything a rule above refers to is a `Console::Style` token, so a cart states
 its look once and themes can move it:
 
 ```ruby
-Style.get(:font)          # 'font.ttf', the proportional face
+Style.get(:font)          # 'font.ttf', Roboto Regular: the default face
+Style.get(:font_bold)     # 'font-bold.ttf', Roboto Bold: display/title/heading
 Style.get(:font_mono)     # 'tiny.ttf', for columns of numbers
-Style.type(:title)        # { px: 40, track: 1 }
+Style.get(:font_cjk)      # 'font-migu.ttf', opt-in for CJK carts
+Style.get(:ui_sounds)     # true: buttons play hover, press and confirm
+Style.type(:title)        # { px: 64, track: 1, weight: :bold }
 Style.get(:radius)        # 6
 Style.get(:elevation)     # { low: 2, mid: 6, high: 12 }
 Style.get(:surface)       # the panel colour
