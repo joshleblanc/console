@@ -1717,6 +1717,182 @@ sine(1.0, 0, 20)      # centred oscillation
 
 ---
 
+## Talking to a backend
+
+The console ships a client for the **Forge** backend: player identity, an
+inventory, currencies, weighted pulls, quests, achievements, leaderboards and
+a turn-based arena. It speaks the JSON API under `/api/games/:game_key`, and
+it is written so a cart never has to think about HTTP.
+
+Three files make it up, and each is useful on its own:
+
+| File | What it is |
+|---|---|
+| `app/console/json.rb` | `Console::JSON` — a JSON generator, written from scratch because mruby has none, and a parser around `DR.parse_json` |
+| `app/console/http.rb` | `Console::Http` — the transport: header building, the poll-based deadline, the retry policy, and the `Op` handle |
+| `app/console/net.rb` | `Console::Net` — configuration, the session, the endpoints, storage, error mapping |
+
+### Nothing blocks
+
+DragonRuby has no threads and no callbacks into user code at an arbitrary
+moment, so **every call answers a handle and returns immediately**:
+
+```ruby
+net_config base_url: 'https://forge.jleb.dev', game_key: 'ember_gacha'
+
+net_sign_in_guest(display_name: 'Ember').on_complete do |result|
+  if result.succeeded?
+    puts "signed in as #{result.json['player']['display_name']}"
+    load_catalogue
+  else
+    warn "sign-in failed: #{result.error['message']}"
+  end
+end
+
+def load_catalogue
+  net_catalog(kind: 'drop_tables').on_complete do |result|
+    @drop_tables = result.json['drop_tables'] if result.succeeded?
+  end
+end
+```
+
+The handle is a `Console::Http::Op`:
+
+```ruby
+op.complete?      # settled, one way or the other
+op.succeeded?     # settled with a 2xx
+op.failed?        # settled with anything else
+op.status         # the HTTP status, or 0 for a transport failure
+op.body           # the raw response body
+op.json           # the parsed body, or nil
+op.error          # { 'code' =>, 'message' =>, 'details' => }, or nil
+```
+
+A failed request never raises into the cart. Only a missing configuration
+raises, and it raises from the method you called, so the mistake shows up
+while you are making it.
+
+### Configuration
+
+```ruby
+net_config base_url: 'https://forge.jleb.dev',   # the origin, without /api
+            game_key: 'ember_gacha',             # the slug in the games table
+            timeout_polls: 300,                  # the deadline, in frames
+            storage_path: 'forge/player.json',   # where the session is kept
+            auto_poll: true                      # the console polls for you
+```
+
+`timeout_polls` is a deadline in **polls**, not seconds, because DragonRuby
+has no timeout parameter: 300 polls is 5 seconds at 60 fps.
+
+`storage_path` holds the device id, the device secret and the token. Keep it
+out of the cart's own directory — a published cart ships its directory, and
+the file would ship with it.
+
+### The methods
+
+Session:
+
+```ruby
+net_session                      # what the client knows, without the network
+net_sign_in_guest(display_name: 'Ember')
+net_sign_in_account(email: 'player@example.com', password: '...', bind_device: true)
+net_sign_in_web(device_id: 'dev_...')   # web builds only
+net_link_account(device_id: 'dev_...', device_secret: '...')
+net_sign_out
+net_refresh_session
+```
+
+Reads:
+
+```ruby
+net_me
+net_catalog(kind: 'items' | 'drop_tables' | 'achievements' | 'quests' |
+                   'leaderboards' | 'progressions', cursor: nil, limit: nil)
+net_drop_table(drop_table: 'standard_summon')
+net_inventory(cursor: nil, limit: nil, item_key: nil)
+net_currencies
+net_currency(currency: 'shards')
+net_quests(cursor: nil, limit: nil)
+net_achievements(cursor: nil, limit: nil)
+net_leaderboard(board: 'roster_power', limit: nil, after: nil, scope: nil)
+net_leaderboard_me(board: 'roster_power')
+net_matches(cursor: nil, limit: nil, status: nil)
+net_match(match: '9a3c...', since_version: nil)
+```
+
+Mutations:
+
+```ruby
+net_pull(drop_table: 'standard_summon', count: 10)
+net_grant(items: [['ember_mage', 1]], reason: 'quest_reward')
+net_consume(items: [['ember_mage', 1]], reason: 'team_setup')
+net_spend_currency(currency: 'shards', quantity: 100, reason: 'pull')
+net_earn_currency(currency: 'shards', quantity: 100, reason: 'quest_reward')
+net_quest_progress(quest: 'first_pull', amount: 1, metadata: {})
+net_unlock_achievement(achievement: 'first_ten', proof: { matches: 3 })
+net_run_start(board: 'roster_power', seed: nil, deterministic: false)
+net_run_finish(run: 'b1f0...', score: 4820, tick_count: 3600, input_log: '', metadata: {})
+net_submit_score(board: 'roster_power', score: 4820, metadata: {})
+net_match_create(mode: 'arena_ghost', opponent_type: 'stored_team', opponent_uid: 'K3F9QX2ZB7')
+net_match_join(match: '9a3c...')
+net_match_move(match: '9a3c...', move: { action: 'attack' }, expected_state_version: 4)
+net_match_forfeit(match: '9a3c...', reason: 'player_quit')
+net_save_team(characters: ['ember_mage', 'cinder_squire', 'ash_drake'])
+```
+
+And an escape hatch, for an endpoint the client does not know yet:
+
+```ruby
+net_request(method: 'POST', path: '/players/me/thing', body: {}, idempotent: false)
+```
+
+### Retries, deadlines and idempotency
+
+The client is careful about the things that bite:
+
+- **A retry reuses the idempotency key.** A pull that fails on the way back
+  is retried with the *same* key, so the server replays the first answer
+  instead of charging twice.
+- **A transport failure or a 5xx is retried** on a backoff of 30, 90 and 270
+  polls: tried once, then retried up to three times.
+- **A 429 waits.** The client waits for `Retry-After` (converted to polls at
+  60 fps, 300 polls when the header is missing) and retries once.
+- **A 4xx is never retried.** It is an answer, not a hiccup.
+- **A roster has its own write.** `net_grant` hands out items; it
+  cannot say *which* three characters a player picked for the arena, because
+  its shape is a list of item keys and quantities. `net_save_team` posts the
+  three keys to the team endpoint instead, and the server answers with the
+  roster it stored.
+- **A body says what it is.** A JSON post carries
+  `Content-Type: application/json` and a form post carries
+  `Content-Type: application/x-www-form-urlencoded`, unless the caller
+  set the content type itself. A server that cannot tell what a body is
+  cannot parse it, and answers 400 for a field the request did carry.
+- **The token never reaches a log line.** The `Authorization` header and the
+  device secret are redacted from anything the client prints.
+
+### The web and the desktop are different
+
+| | Desktop | Web |
+|---|---|---|
+| How you sign in | `net_sign_in_guest` (a device credential) or `net_sign_in_account` | `net_sign_in_web`, which reads the site's session cookie |
+| The cookie | none | the browser sends it, because the game is served from the same origin as the API |
+| `base_url` | any origin | **must be the origin the game was served from**: a web build cannot make a cross-origin request at all, and the client warns loudly when it can tell that the two differ |
+
+The web flow mints a short-lived token from the cookie; the desktop flow
+proves who you are with a device secret, or with an email and a password. A
+desktop guest that later signs in with an account can hand its progress over
+with `net_link_account`.
+
+### The frame order changed
+
+The network poll runs at **step 0** of `Console.tick`, before the input
+snapshot, so a response that lands this frame is visible to this frame's
+scene update. The frame order at the top of `app/console/core.rb` says so.
+
+---
+
 ## Samples included
 
 These live in `samples/`, and are the carts the console ships with.
@@ -1750,7 +1926,7 @@ that with `samples/starter/`, renaming the class and title and copying its
 ./bin/run-test
 ```
 
-468 tests / 3975 assertions, executed **inside the real DragonRuby runtime** —
+525 tests / 4198 assertions, executed **inside the real DragonRuby runtime** —
 against the real renderer, the real output collections and the real mruby build,
 not a stand-in. The suite covers geometry, strings, palettes, the style tokens
 and type ramp, asset scoping and cart isolation, the sprite index and procedural
@@ -1762,12 +1938,13 @@ motion, input and scripted input, cart selection and pinning, the `--look`
 capture loop and look scripts, CLI key normalization, the sfx rate guard, the
 starter template, LDTK loading, platformer collision, pixel mode (resolution,
 palette swaps and state tints), grid sprites, the pixel face, tunes rendered to
-samples, and the runtime wiring.
+samples, the runtime wiring, and the backend client (JSON generation, the
+polling transport, retries, idempotency, storage and error mapping).
 
 It prints a machine-readable summary:
 
 ```
-CONSOLE_TEST_STATUS=PASS TESTS=468 ASSERTIONS=3975 FAILURES=0
+CONSOLE_TEST_STATUS=PASS TESTS=525 ASSERTIONS=4198 FAILURES=0
 ```
 
 `./bin/smoke` additionally boots every cart headlessly and fails if any raises.

@@ -23,3 +23,8 @@ carts/*
 shots/
 errors/
 
+# The backend client's session store: the device id, the device secret and
+# the play token. It is runtime state, and the device secret is a credential
+# -- it must never be committed.
+forge/
+
