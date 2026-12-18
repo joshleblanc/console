@@ -47,8 +47,9 @@ binaries:
   below. `app/console/style.rb` holds the tokens and type scale it names.
 - `sprites/` — console starter art (fallback for carts without their own).
 - `bin/` — scripts; each has a POSIX `sh` version and a `.bat` twin.
-- `shots/`, `errors/`, `builds/`, `dragonstation.json` are git-ignored.
-  Never commit `dragonstation.json` (it holds a live API key).
+- `shots/`, `errors/`, `builds/`, `forge.json` are git-ignored.
+  Never commit `forge.json` (it holds a live API key), nor the deprecated
+  `dragonstation.json` an older bundle unpacked — it holds a live key too.
 
 ## Commands
 

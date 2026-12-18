@@ -25,7 +25,7 @@
 # to bump is caught there rather than after it has overwritten nothing.
 #
 # **--pack-only is how a site with nothing installed gets its first version.**
-# This script needs dragonstation.json, that arrives only inside the bundle the
+# This script needs forge.json, that arrives only inside the bundle the
 # site serves, and the site serves a bundle only once it has a console version
 # to build it from. So on a fresh host this script cannot run at all. --pack-only
 # drops the credential requirement and leaves the ZIP in builds/, to be uploaded
@@ -39,10 +39,16 @@ set -eu
 cd "$(dirname "$0")/.."
 DIR=$(pwd)
 
-CREDENTIALS="dragonstation.json"
+CREDENTIALS="forge.json"
+# A console unpacked before the site was renamed still carries the old file. It
+# is read when forge.json is absent, so a console somebody already downloaded
+# keeps working; see the credentials section below.
+LEGACY_CREDENTIALS="dragonstation.json"
 WORK_ROOT="$DIR/builds/tmp"
-# Kept out of the archive: see the note above about what a version is.
-CREDENTIALS_PATH="dragonstation.json"
+# Kept out of the archive: see the note above about what a version is. Both
+# names, because either can be sitting in this directory holding a live key.
+CREDENTIALS_PATH="forge.json"
+LEGACY_CREDENTIALS_PATH="dragonstation.json"
 
 die() {
   echo "publish-console: $*" >&2
@@ -61,7 +67,7 @@ usage: ./bin/publish-console [--dry-run | --pack-only]
   --help       this text.
 
 Packages this console and sends it to the site as a new version. Needs an
-administrator's key in dragonstation.json, and a version in
+administrator's key in forge.json, and a version in
 app/console/version.rb that the site has not seen.
 USAGE
 }
@@ -111,6 +117,15 @@ done
 # point where the admin can upload a ZIP would be the same deadlock, one step
 # earlier.
 if [ "$PACK_ONLY" -eq 0 ]; then
+  # forge.json is the name the site hands out now. dragonstation.json is the
+  # name it used to hand out, and it is still read when forge.json is absent,
+  # so a console somebody downloaded earlier keeps working.
+  if [ ! -f "$CREDENTIALS" ] && [ -f "$LEGACY_CREDENTIALS" ]; then
+    CREDENTIALS="$LEGACY_CREDENTIALS"
+    echo "publish-console: no forge.json; using the deprecated dragonstation.json." >&2
+    echo "publish-console: download your bundle again to get forge.json." >&2
+  fi
+
   [ -f "$CREDENTIALS" ] || {
     echo "publish-console: no $CREDENTIALS in this console." >&2
     echo "publish-console: it comes in the download from the site -- sign in there and" >&2
@@ -195,19 +210,19 @@ case "$ZIP_TOOL" in
     (cd "$DIR" && zip -q -r -X "$ARCHIVE" $CONTENTS \
       -x "*/.DS_Store" -x "__MACOSX/*" -x "*/errors/last.txt" \
          -x "*.zip" \
-         -x "$CREDENTIALS_PATH") ||
+         -x "$CREDENTIALS_PATH" -x "$LEGACY_CREDENTIALS_PATH") ||
       die "zip failed"
     ;;
   python3)
-    python3 - "$DIR" "$ARCHIVE" "$CREDENTIALS_PATH" <<'PY' || die "packing failed"
+    python3 - "$DIR" "$ARCHIVE" "$CREDENTIALS_PATH" "$LEGACY_CREDENTIALS_PATH" <<'PY' || die "packing failed"
 import os, sys, zipfile
 
-root, archive, credentials = sys.argv[1], sys.argv[2], sys.argv[3]
+root, archive, credentials, legacy_credentials = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 PATHS = ["app/main.rb", "app/console", "bin", "sprites", "metadata",
          "errors/readme.txt", "carts/.keep", "samples", "font.ttf",
          "font-bold.ttf", "font-migu.ttf", "tiny.ttf", "OFL-roboto.txt",
          "IPA-migu.txt", "README.md", ".gitignore", ".gitattributes"]
-JUNK = {".DS_Store", "__MACOSX", "last.txt", credentials}
+JUNK = {".DS_Store", "__MACOSX", "last.txt", credentials, legacy_credentials}
 
 with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:
     for entry in PATHS:
@@ -234,9 +249,11 @@ esac
 [ -s "$ARCHIVE" ] || die "the archive came out empty: $ARCHIVE"
 
 # The credential must not have gone up with it. It is in the tree, and a rule
-# that forgot it would leak a live key into a public directory.
-if [ -n "$ZIP_TOOL" ] && (unzip -Z1 "$ARCHIVE" 2>/dev/null || true) | grep -q "$CREDENTIALS_PATH"; then
-  die "the archive contains $CREDENTIALS_PATH. That is a live key; refusing to send it."
+# that forgot it would leak a live key into a public directory. Both names are
+# checked, because a console unpacked before the rename can hold the old one.
+if [ -n "$ZIP_TOOL" ] && (unzip -Z1 "$ARCHIVE" 2>/dev/null || true) |
+  grep -q -e "$CREDENTIALS_PATH" -e "$LEGACY_CREDENTIALS_PATH"; then
+  die "the archive contains a credential file ($CREDENTIALS_PATH or $LEGACY_CREDENTIALS_PATH). That is a live key; refusing to send it."
 fi
 
 SIZE=$(wc -c < "$ARCHIVE" | tr -d ' ')

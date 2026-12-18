@@ -1,7 +1,7 @@
 #!/bin/sh
-# Refresh this console's own library from a hosted Dragonstation site.
+# Refresh this console's own library from a hosted Forge site.
 #
-#   ./update-library                              the site named in dragonstation.json
+#   ./update-library                              the site named in forge.json
 #   ./update-library --site=http://127.0.0.1:3000  an explicit site
 #   ./update-library --dry-run                    report what would change, change nothing
 #   ./update-library --help
@@ -13,7 +13,7 @@
 # browser form to fill in.
 #
 # Which site? There is deliberately no canonical production domain baked in
-# here: the site knows its own address and hands it out in dragonstation.json,
+# here: the site knows its own address and hands it out in forge.json,
 # the credentials file a reader's bundle unpacks into this directory. So the
 # address comes from --site when you name one, and from that file otherwise --
 # hardcoding a host would mean a checkout silently pointing at somebody else's
@@ -35,7 +35,11 @@ set -eu
 cd "$(dirname "$0")/.."
 DIR=$(pwd)
 
-CREDENTIALS="dragonstation.json"
+CREDENTIALS="forge.json"
+# A console unpacked before the site was renamed still carries the old file. It
+# is read when forge.json is absent, so a console somebody already downloaded
+# keeps working.
+LEGACY_CREDENTIALS="dragonstation.json"
 VERSION_FILE="app/console/version.rb"
 
 # Scratch lives under builds/ for two reasons. builds/ is already ignored, and it
@@ -53,8 +57,10 @@ usage() {
 usage: ./update-library [--site=<url>] [--dry-run]
        ./update-library --help
 
-  --site=<url>  the Dragonstation to download from. Defaults to site_url in
-                dragonstation.json, which is how a checkout knows its site.
+  --site=<url>  the Forge site to download from. Defaults to site_url in
+                forge.json, which is how a checkout knows its site. A console
+                unpacked before the rename still works: dragonstation.json is
+                read as a deprecated fallback when forge.json is absent.
   --dry-run     report the version and the files that would change, and change
                 nothing.
   --help        this text.
@@ -97,6 +103,14 @@ while [ $# -gt 0 ]; do
 done
 
 # --- which site -----------------------------------------------------------
+
+# forge.json is the name the site hands out now; dragonstation.json is the name
+# it used to hand out, and is still read when forge.json is absent and no site
+# was named on the command line.
+if [ -z "$SITE" ] && [ ! -f "$CREDENTIALS" ] && [ -f "$LEGACY_CREDENTIALS" ]; then
+  CREDENTIALS="$LEGACY_CREDENTIALS"
+  echo "update-library: no forge.json; reading the site from the deprecated dragonstation.json." >&2
+fi
 
 if [ -z "$SITE" ] && [ -f "$CREDENTIALS" ]; then
   SITE=$(json_string "$CREDENTIALS" site_url)

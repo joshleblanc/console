@@ -2,7 +2,7 @@
 rem ============================================================================
 rem  update-library.bat -- refresh the console library from a site. (Windows)
 rem
-rem    update-library.bat                              the site in dragonstation.json
+rem    update-library.bat                              the site in forge.json
 rem    update-library.bat --site=http://127.0.0.1:3000  an explicit site
 rem    update-library.bat --dry-run                    report, change nothing
 rem    update-library.bat --help
@@ -13,7 +13,7 @@ rem  <site>/console/library.zip with no login. That is what makes an update a
 rem  download and an unpack from a terminal, with no session to log in with.
 rem
 rem  Which site? There is deliberately no canonical production domain baked in
-rem  here: the site knows its own address and hands it out in dragonstation.json.
+rem  here: the site knows its own address and hands it out in forge.json.
 rem  So the address comes from --site when you name one, and from that file
 rem  otherwise -- hardcoding a host would mean a checkout silently pointing at
 rem  somebody else's site, or at nothing at all.
@@ -40,7 +40,11 @@ if errorlevel 1 (
   exit /b 1
 )
 
-set "CREDENTIALS=dragonstation.json"
+set "CREDENTIALS=forge.json"
+rem  A console unpacked before the site was renamed still carries the old file;
+rem  it is read when forge.json is absent, so an already-downloaded console
+rem  keeps working.
+set "LEGACY_CREDENTIALS=dragonstation.json"
 set "VERSION_FILE=app\console\version.rb"
 set "WORK=%~dp0..\builds\tmp\update-library"
 
@@ -82,6 +86,13 @@ goto parse
 :parsed
 
 rem --- which site ---------------------------------------------------------
+rem  forge.json is the name the site hands out now; dragonstation.json is the
+rem  name it used to hand out, and is still read when forge.json is absent and
+rem  no site was named on the command line.
+if "!SITE!"=="" if not exist "!CREDENTIALS!" if exist "!LEGACY_CREDENTIALS!" (
+  set "CREDENTIALS=!LEGACY_CREDENTIALS!"
+  echo update-library.bat: no forge.json; reading the site from the deprecated dragonstation.json. 1>&2
+)
 if "!SITE!"=="" if exist "!CREDENTIALS!" call :json "!CREDENTIALS!" site_url SITE
 if "!SITE!"=="" (
   echo update-library.bat: no site to download from. 1>&2
@@ -252,8 +263,10 @@ goto :eof
 echo usage: update-library.bat [--site=URL] [--dry-run]
 echo        update-library.bat --help
 echo.
-echo   --site=URL  the Dragonstation to download from. Defaults to site_url in
-echo               dragonstation.json, which is how a checkout knows its site.
+echo   --site=URL  the Forge site to download from. Defaults to site_url in
+echo               forge.json, which is how a checkout knows its site. A console
+echo               unpacked before the rename still works: dragonstation.json is
+echo               read as a deprecated fallback when forge.json is absent.
 echo   --dry-run   report the version, change nothing.
 echo.
 echo Downloads ^<site^>/console/library.zip (public, no login^) and replaces this

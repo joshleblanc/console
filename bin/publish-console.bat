@@ -23,7 +23,7 @@ rem  explicit rather than "everything but", so adding a file to the console is a
 rem  decision.
 rem
 rem  --pack-only is how a site with nothing installed gets its first version.
-rem  This script needs dragonstation.json, that arrives only inside the bundle the
+rem  This script needs forge.json, that arrives only inside the bundle the
 rem  site serves, and the site serves a bundle only once it has a console version
 rem  to build one from. So on a fresh host this script cannot run at all. --pack-only
 rem  drops the credential requirement and leaves the ZIP in builds\, to be uploaded
@@ -45,7 +45,11 @@ if errorlevel 1 (
   exit /b 1
 )
 
-set "CREDENTIALS=dragonstation.json"
+set "CREDENTIALS=forge.json"
+rem  A console unpacked before the site was renamed still carries the old file;
+rem  it is read when forge.json is absent, so an already-downloaded console
+rem  keeps working.
+set "LEGACY_CREDENTIALS=dragonstation.json"
 set "VERSION_FILE=app\console\version.rb"
 set "WORK=%~dp0..\builds\tmp\publish-console"
 
@@ -83,6 +87,14 @@ rem  because that is the point of a dry run: finding out now that the key is dea
 rem  rather than after a release has been built. --pack-only exists because this
 rem  script cannot run at all on a site with no console installed.
 if "!PACK_ONLY!"=="1" goto credentials_done
+
+rem  forge.json is the name the site hands out now; dragonstation.json is the
+rem  name it used to hand out, and is still read when forge.json is absent.
+if not exist "!CREDENTIALS!" if exist "!LEGACY_CREDENTIALS!" (
+  set "CREDENTIALS=!LEGACY_CREDENTIALS!"
+  echo publish-console.bat: no forge.json; using the deprecated dragonstation.json. 1>&2
+  echo publish-console.bat: download your bundle again to get forge.json. 1>&2
+)
 
 if not exist "!CREDENTIALS!" (
   echo publish-console.bat: no !CREDENTIALS! in this console. 1>&2
@@ -158,7 +170,7 @@ powershell -NoProfile -Command ^
   "  'errors/readme.txt','carts/.keep','samples','font.ttf','font-bold.ttf'," ^
   "  'font-migu.ttf','tiny.ttf','OFL-roboto.txt','IPA-migu.txt'," ^
   "  'README.md','.gitignore','.gitattributes');" ^
-  "$junk = @('.DS_Store','__MACOSX','last.txt','dragonstation.json');" ^
+  "$junk = @('.DS_Store','__MACOSX','last.txt','forge.json','dragonstation.json');" ^
   "$z = [IO.Compression.ZipFile]::Open('!ARCHIVE!', 'Create');" ^
   "foreach ($p in $paths) {" ^
   "  $full = Join-Path $root $p;" ^
@@ -184,9 +196,9 @@ rem version.
 powershell -NoProfile -Command ^
   "Add-Type -AssemblyName System.IO.Compression.FileSystem;" ^
   "$z=[IO.Compression.ZipFile]::OpenRead('!ARCHIVE!');" ^
-  "$hit = @($z.Entries | Where-Object { $_.FullName -eq '!CREDENTIALS!' });" ^
+  "$hit = @($z.Entries | Where-Object { $_.FullName -eq 'forge.json' -or $_.FullName -eq 'dragonstation.json' });" ^
   "$z.Dispose();" ^
-  "if ($hit.Count -gt 0) { throw 'the archive contains !CREDENTIALS!. That is a live key; refusing to send it.' }" 1>&2
+  "if ($hit.Count -gt 0) { throw 'the archive contains a credential file (forge.json or dragonstation.json). That is a live key; refusing to send it.' }" 1>&2
 if errorlevel 1 (
   rmdir /s /q "!WORK!"
   exit /b 1
@@ -298,6 +310,6 @@ echo                /admin/console_versions/new.
 echo   --help       this text.
 echo.
 echo Packages this console and sends it to the site as a new version. Needs an
-echo administrator's key in dragonstation.json, and a version in
+echo administrator's key in forge.json, and a version in
 echo app\console\version.rb that the site has not seen.
 exit /b 0

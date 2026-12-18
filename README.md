@@ -141,9 +141,9 @@ On a headless machine, wrap the console in `xvfb-run -a`.
 
 ---
 
-## Dragonstation: installing and publishing
+## Forge: installing and publishing
 
-Dragonstation is a site where carts run: upload a cart directory and it plays
+Forge is a site where carts run: upload a cart directory and it plays
 in the browser, against a copy of this library. Two scripts close the loop in
 this direction.
 
@@ -173,11 +173,15 @@ ignores them (`python3 -m zipfile`) will not, and `chmod +x bin/*` once fixes
 that.
 
 **Publishing a cart.** With the library downloaded from the site signed in, the
-same download carries a file called `dragonstation.json`:
+same download carries a file called `forge.json`:
 
 ```json
-{ "api_key": "ds_...", "publish_url": "https://.../api/carts", "site_url": "https://..." }
+{ "api_key": "...", "publish_url": "https://.../api/carts", "site_url": "https://..." }
 ```
+
+A console unpacked before the site was renamed carries `dragonstation.json`
+instead. The scripts still read it, and say on stderr that they are doing so:
+rename it to `forge.json`, or download a fresh bundle from the site.
 
 That file is this console's credential, and `./bin/publish-site` spends it:
 
@@ -211,7 +215,7 @@ cartridge pinned to 0.1.0 has to keep running against 0.1.0 forever.
 #### The first version on a site
 
 A site with nothing installed cannot run this script, and that is a real
-deadlock rather than a missing step. `dragonstation.json` arrives only inside
+deadlock rather than a missing step. `forge.json` arrives only inside
 the console bundle the site serves, and the site serves a bundle only once it
 has a console version to build one from — so the tool that installs the first
 version is the one tool that cannot reach the site yet.
@@ -223,7 +227,7 @@ version is the one tool that cannot reach the site yet.
 ```
 
 Upload that ZIP at `/admin/console_versions/new`, make the version the default,
-and downloads start working — after which `dragonstation.json` arrives in your
+and downloads start working — after which `forge.json` arrives in your
 next bundle and `./bin/publish-console` behaves normally.
 
 **A version is a console, not a checkout.** The archive carries the library,
@@ -239,7 +243,8 @@ than a permission.
 
 Two things worth knowing before you rely on it:
 
-- **`dragonstation.json` is gitignored.** It holds a live key. Do not commit it.
+- **`forge.json` is gitignored.** It holds a live key. Do not commit it — and
+  neither the deprecated `dragonstation.json`, which holds a live key too.
 - **A key is replaced every time you download your bundle.** A console unpacked
   a while ago can hold one the site has retired; `./bin/publish-site` then answers
   with the fix rather than a bare error. Download the bundle again and unpack it
@@ -509,7 +514,7 @@ console/
 │   ├── look                 capture every scene + print the style checklist
 │   ├── new-cart             scaffold a new cart
 │   ├── publish-cart         package exactly one cart for desktop
-│   ├── publish-site         send a cart to a Dragonstation site
+│   ├── publish-site         send a cart to a Forge site
 │   ├── publish-console      release a new console version (admin)
 │   └── update-library       refresh the library from one
 ├── shots/                   screenshots written by --shot and bin/look

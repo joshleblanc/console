@@ -1,6 +1,6 @@
 @echo off
 rem ============================================================================
-rem  publish-site.bat -- send a cart to a Dragonstation site. (Windows)
+rem  publish-site.bat -- send a cart to a Forge site. (Windows)
 rem
 rem    publish-site.bat arcade                    send carts\arcade
 rem    publish-site.bat carts\hello               a path, as run takes one
@@ -10,7 +10,7 @@ rem    publish-site.bat --list                    list carts that could be sent
 rem
 rem  Where a cart goes is one POST, and this script is that POST: the archive
 rem  goes up as multipart/form-data under `archive`, with the API key from
-rem  dragonstation.json in an Authorization header. The site runs it through
+rem  forge.json in an Authorization header. The site runs it through
 rem  exactly the same ingest the browser form does, so the refusals are the
 rem  form's, and they arrive here as a list to read.
 rem
@@ -33,7 +33,11 @@ if errorlevel 1 (
   exit /b 1
 )
 
-set "CREDENTIALS=dragonstation.json"
+set "CREDENTIALS=forge.json"
+rem  A console unpacked before the site was renamed still carries the old file;
+rem  it is read when forge.json is absent, so an already-downloaded console
+rem  keeps working.
+set "LEGACY_CREDENTIALS=dragonstation.json"
 set "CARTS_DIR=carts"
 set "SAMPLES_DIR=samples"
 set "WORK=%~dp0..\builds\tmp\publish-site"
@@ -126,6 +130,13 @@ if not exist "!CART_DIR!\app\!CART_NAME!.rb" (
 )
 
 rem --- credentials --------------------------------------------------------
+rem  forge.json is the name the site hands out now; dragonstation.json is the
+rem  name it used to hand out, and is still read when forge.json is absent.
+if not exist "!CREDENTIALS!" if exist "!LEGACY_CREDENTIALS!" (
+  set "CREDENTIALS=!LEGACY_CREDENTIALS!"
+  echo publish-site.bat: no forge.json; using the deprecated dragonstation.json. 1>&2
+  echo publish-site.bat: download your bundle again to get forge.json. 1>&2
+)
 if not exist "!CREDENTIALS!" (
   echo publish-site.bat: no !CREDENTIALS! in this console. 1>&2
   echo publish-site.bat: it comes in the download from the site -- sign in there and 1>&2
@@ -280,5 +291,7 @@ echo   --title=     the title to publish under.
 echo   --dry-run    build the archive and check the key, send nothing.
 echo   --list       list the carts this could send.
 echo.
-echo Needs dragonstation.json in the console root, from the download on the site.
+echo Needs forge.json in the console root, from the download on the site. A
+echo console unpacked before the rename still works: dragonstation.json is read
+echo as a deprecated fallback when forge.json is absent.
 exit /b 0

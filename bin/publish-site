@@ -1,5 +1,5 @@
 #!/bin/sh
-# Send a cart to a Dragonstation site, instead of zipping it and uploading it.
+# Send a cart to a Forge site, instead of zipping it and uploading it.
 #
 #   ./publish-site arcade                  send carts/arcade
 #   ./publish-site carts/hello             a path, as run takes one
@@ -10,7 +10,7 @@
 #
 # Where a cart goes is one POST, and this script is that POST: the archive goes
 # up as multipart/form-data under `archive`, with the API key from
-# dragonstation.json in an Authorization header. The site runs it through exactly
+# forge.json in an Authorization header. The site runs it through exactly
 # the same ingest the browser form does, so the refusals -- an archive that is
 # not one cart, art a cart names but does not own, a zip bomb, a symlink -- are
 # the form's, and they arrive here as a list to read.
@@ -26,7 +26,11 @@ set -eu
 cd "$(dirname "$0")/.."
 DIR=$(pwd)
 
-CREDENTIALS="dragonstation.json"
+CREDENTIALS="forge.json"
+# A console unpacked before the site was renamed still carries the old file. It
+# is read when forge.json is absent, so a console somebody already downloaded
+# keeps working; see the credentials section below.
+LEGACY_CREDENTIALS="dragonstation.json"
 CARTS_DIR="carts"
 SAMPLES_DIR="samples"
 # Same reason update-library stages under builds/: it is already ignored, and it
@@ -52,8 +56,10 @@ usage: ./publish-site <cart> [--title=<title>] [--dry-run]
   --list       list the carts this could send.
   --help       this text.
 
-Needs dragonstation.json in the console root -- the file that arrives in the
-download from the site, holding the key and where to send things.
+Needs forge.json in the console root -- the file that arrives in the download
+from the site, holding the key and where to send things. A console unpacked
+before the site was renamed still works: dragonstation.json is read as a
+deprecated fallback when forge.json is absent.
 USAGE
 }
 
@@ -169,6 +175,15 @@ done
 [ -n "$ZIP_TOOL" ] || die "needs a way to write a ZIP, and this machine has none. Tried: zip, python3."
 
 # --- credentials ----------------------------------------------------------
+
+# forge.json is the name the site hands out now. dragonstation.json is the name
+# it used to hand out, and it is still read when forge.json is absent, so a
+# console somebody downloaded earlier keeps working.
+if [ ! -f "$CREDENTIALS" ] && [ -f "$LEGACY_CREDENTIALS" ]; then
+  CREDENTIALS="$LEGACY_CREDENTIALS"
+  echo "publish-site: no forge.json; using the deprecated dragonstation.json." >&2
+  echo "publish-site: download your bundle again to get forge.json." >&2
+fi
 
 [ -f "$CREDENTIALS" ] || {
   echo "publish-site: no $CREDENTIALS in this console." >&2
